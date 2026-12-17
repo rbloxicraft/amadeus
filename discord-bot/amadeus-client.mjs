@@ -332,6 +332,7 @@ const timing = { end: 0, stt: 0 };
    pour 1 s que pour 20 s d'audio), et une phrase trop vieille est abandonnée : mieux vaut
    en rater une que répondre à côté avec une minute de retard. */
 const STT_STALE_MS = 8000;
+const STT_TIMEOUT_MS = 15000;  // inclut le délai de bascule et la transcription sur CPU
 const STT_GAP = Buffer.alloc(16000 * 2 * 0.3);    // 0,3 s de silence entre deux bouts regroupés
 const sttQueue = [];
 let sttRunning = false, sttDropped = 0;
@@ -360,7 +361,11 @@ async function pumpStt() {
         if (sttDropped === 1 || sttDropped % 20 === 0) log(`Transcription en retard : ${sttDropped} phrase(s) abandonnée(s) (carte graphique trop chargée ?)`);
         continue;
       }
-      try { await transcribe(job); } catch (e) { log('écoute :', e.message); }
+      try { await transcribe(job); } catch (e) {
+        const reason = e.name === 'TimeoutError' ? 'serveur sans réponse après 15 s' : e.message;
+        log('écoute :', reason);
+        adminLog('error', null, `Transcription impossible (${reason}). L’écoute continue.`);
+      }
     }
   } finally { sttRunning = false; }
 }
@@ -373,7 +378,9 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   fd.append('audio', new Blob([wav(Buffer.concat(pcm), 16000, 1)], { type: 'audio/wav' }), 'speech.wav');
   fd.append('language', settings.stt_language);
   fd.append('names', knownNames().whisper);
-  const r = await fetch(`${API}/api/stt`, { method: 'POST', body: fd });
+  const r = await fetch(`${API}/api/stt`, {
+    method: 'POST', body: fd, signal: AbortSignal.timeout(STT_TIMEOUT_MS),
+  });
   if (!r.ok) throw new Error(`STT ${r.status}`);
   const text = ((await r.json()).text || '').trim();
   const sttDone = Date.now();
@@ -582,6 +589,7 @@ function interrupt() {
   turn++;
   deferred = null;
   chatAbort?.abort();
+  current?.abort.abort();   // la phrase en cours a déjà été retirée de la file
   for (const q of queue) q.abort.abort();
   queue.length = 0;
   page?.evaluate(() => window.__amadeus?.stop()).catch(() => {});

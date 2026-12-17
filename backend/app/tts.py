@@ -16,6 +16,7 @@ import threading
 import time
 import wave
 from collections import OrderedDict
+from itertools import chain
 from pathlib import Path
 
 import httpx
@@ -37,7 +38,8 @@ _KANA_RE = re.compile(r"[぀-ヿ]")
 _CJK_RE = re.compile(r"[一-鿿]")
 
 # Client HTTP partagé : connexion keep-alive vers GPT-SoVITS
-_http = httpx.Client(timeout=httpx.Timeout(120.0, connect=2.0))
+# Dans le salon, une synthèse figée bloquerait aussi les prochaines réponses.
+_http = httpx.Client(timeout=httpx.Timeout(12.0 if CONFIG.DISCORD else 120.0, connect=2.0))
 
 # Si GPT-SoVITS ne répond pas, on ne le retente pas à chaque phrase
 _GS_RETRY_AFTER = 20.0
@@ -198,9 +200,9 @@ def _gs_available() -> bool:
 
 def _mark_down(e: Exception) -> None:
     global _gs_down_until
-    if isinstance(e, httpx.ConnectError):
+    if isinstance(e, httpx.ConnectError) or (CONFIG.DISCORD and isinstance(e, httpx.TimeoutException)):
         _gs_down_until = time.monotonic() + _GS_RETRY_AFTER
-        log.warning("GPT-SoVITS éteint → edge-tts (nouvel essai dans %ds)", _GS_RETRY_AFTER)
+        log.warning("GPT-SoVITS indisponible → edge-tts (nouvel essai dans %ds)", _GS_RETRY_AFTER)
     else:
         log.warning("GPT-SoVITS en erreur (%s) → edge-tts", e)
 
@@ -255,6 +257,9 @@ def open_stream(text: str, emotion: str | None) -> "GsStream | None":
                     buf += ch
                     yield ch
             complete = True
+        except httpx.TimeoutException as e:
+            if CONFIG.DISCORD:
+                _mark_down(e)
         except httpx.HTTPError:
             pass  # connexion coupée volontairement (interruption)
         finally:
@@ -262,7 +267,17 @@ def open_stream(text: str, emotion: str | None) -> "GsStream | None":
             if complete and len(buf) > 44:
                 _store(text, emotion, (bytes(_fix_wav_sizes(buf)), "audio/wav", "gpt-sovits"))
 
-    return GsStream(r, chunks())
+    audio = chunks()
+    if CONFIG.DISCORD:
+        # GPT-SoVITS peut envoyer son en-tête WAV puis se bloquer. Attendre les
+        # premiers échantillons avant d'annoncer un WAV, pour permettre le repli MP3.
+        first = bytearray()
+        for chunk in audio:
+            first.extend(chunk)
+            if len(first) > 44:
+                return GsStream(r, chain((bytes(first),), audio))
+        return None
+    return GsStream(r, audio)
 
 
 class _Gain:
@@ -331,7 +346,7 @@ def synth_edge(text: str, emotion: str | None = None) -> tuple[bytes, str, str]:
         # stdout/stderr vers fichiers/DEVNULL, pas de pipes (fait échouer le websocket edge-tts)
         with tempfile.TemporaryFile() as errf:
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=errf, timeout=45,
+                               stderr=errf, timeout=12 if CONFIG.DISCORD else 45,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if r.returncode != 0:
                 errf.seek(0)
@@ -351,8 +366,7 @@ def synth_edge(text: str, emotion: str | None = None) -> tuple[bytes, str, str]:
 # ---------------------------------------------------------------- préchauffage
 
 def warmup(wait_s: float = 180.0) -> None:
-    """Attend GPT-SoVITS puis synthétise un mot avec chaque référence d'émotion :
-    le GPU est chaud et toutes les voix sont en cache avant la 1re vraie phrase."""
+    """Préchauffe la voix neutre en vocal, toutes les émotions en mode navigateur."""
     deadline = time.monotonic() + wait_s
     while not gptsovits_reachable():
         if time.monotonic() > deadline:
@@ -360,13 +374,16 @@ def warmup(wait_s: float = 180.0) -> None:
             return
         time.sleep(3)
     t0 = time.monotonic()
-    for emo in _REFS:
+    # Dans le vocal, Whisper et la scène utilisent déjà le GPU pendant le
+    # démarrage. Les autres émotions seront chargées à leur première utilisation.
+    refs = ("neutral",) if CONFIG.DISCORD else _REFS
+    for emo in refs:
         try:
             _http.post(f"{CONFIG.TTS_URL}/tts", json=_gs_payload("はい。", emo, False), timeout=60)
         except Exception as e:
             log.warning("Préchauffage voix %s impossible (%s)", emo, e)
             return
-    log.info("Voix préchauffée (%d références, %.1f s)", len(_REFS), time.monotonic() - t0)
+    log.info("Voix préchauffée (%.1f s, émotions : %s)", time.monotonic() - t0, ", ".join(refs))
     if CONFIG.TTS_REACTIONS:
         _prepare_reactions()
 

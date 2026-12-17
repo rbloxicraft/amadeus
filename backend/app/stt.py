@@ -28,6 +28,8 @@ _last_language: str | None = None
 _load_lock = threading.Lock()
 # Une inférence à la fois : une passe provisoire ne doit pas ralentir la passe finale
 _infer_lock = threading.Lock()
+_backup_lock = threading.Lock()
+_backup = None
 
 
 def _add_cuda_dll_dirs() -> None:
@@ -57,11 +59,11 @@ def _add_cuda_dll_dirs() -> None:
                     pass
 
 
-def _load(device: str):
+def _load(device: str, compute_type: str = "float16"):
     from faster_whisper import WhisperModel
 
     if device == "cuda":
-        return WhisperModel(CONFIG.STT_MODEL, device="cuda", compute_type="float16")
+        return WhisperModel(CONFIG.STT_MODEL, device="cuda", compute_type=compute_type)
     return WhisperModel(CONFIG.STT_MODEL, device="cpu", compute_type="int8")
 
 
@@ -73,8 +75,14 @@ def get_model():
         if CONFIG.STT_DEVICE in ("auto", "cuda"):
             try:
                 _add_cuda_dll_dirs()
-                _model, _model_device = _load("cuda"), "cuda"
-                log.info("Whisper %s chargé sur GPU (cuda/float16)", CONFIG.STT_MODEL)
+                precision = "float16"
+                if CONFIG.DISCORD:
+                    # La scène, le stream et GPT-SoVITS occupent aussi la mémoire vidéo.
+                    import ctranslate2
+                    if "int8_float16" in ctranslate2.get_supported_compute_types("cuda"):
+                        precision = "int8_float16"
+                _model, _model_device = _load("cuda", precision), "cuda"
+                log.info("Whisper %s chargé sur GPU (cuda/%s)", CONFIG.STT_MODEL, precision)
                 return _model
             except Exception as e:
                 log.warning("Whisper GPU impossible (%s) → fallback CPU int8", e)
@@ -103,7 +111,8 @@ def _prompt(language: str | None, names: str) -> str:
     return _VOCAB + _FILLER_PROMPTS.get(language or "", "")
 
 
-def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None, names: str) -> dict:
+def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None,
+                names: str, lock=_infer_lock) -> dict:
     global _last_language
     language = language or CONFIG.STT_LANGUAGE
     forced = None if language in ("", "auto") else language
@@ -114,7 +123,7 @@ def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None,
     if CONFIG.DISCORD:
         # Un seul passage, même sur un fond de musique, pour ne pas bloquer le salon.
         options.update(temperature=0.0, without_timestamps=True, max_new_tokens=160)
-    with _infer_lock:
+    with lock:
         segments, info = model.transcribe(
             audio,
             language=lang,
@@ -126,7 +135,7 @@ def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None,
         )
         # `segments` est un générateur : l'inférence se fait ici, sous le verrou
         text = _unloop("".join(seg.text for seg in segments).strip())
-    if text and not partial:
+    if text and not partial and not CONFIG.DISCORD:
         _last_language = info.language
     return {"text": text, "language": info.language}
 
@@ -148,6 +157,31 @@ def _unloop(text: str) -> str:
             rest = ""
         text = (text[:m.start()] + unit.rstrip(_SEP) + rest).strip()
     return text
+
+
+def on_gpu() -> bool:
+    return _model_device == "cuda"
+
+
+def transcribe_backup(audio: np.ndarray, *, language: str, names: str) -> dict:
+    """Secours Discord indépendant du verrou CUDA. Aucun téléchargement dans le vocal."""
+    from faster_whisper import WhisperModel
+
+    global _backup
+    with _backup_lock:
+        if _backup is None:
+            options = dict(device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
+            for name in dict.fromkeys(("base", "small", CONFIG.STT_MODEL)):
+                try:
+                    _backup = WhisperModel(name, **options)
+                except (OSError, ValueError):
+                    if name == CONFIG.STT_MODEL:
+                        raise
+                else:
+                    log.info("Secours Discord : Whisper %s sur CPU", name)
+                    break
+    return _transcribe(_backup, audio, vad=True, partial=False, language=language, names=names,
+                       lock=_backup_lock)
 
 
 def warmup() -> None:

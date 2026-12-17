@@ -68,6 +68,21 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
   personnage) n'est jamais réécrite par le résumé automatique : elle ne change que si tu
   la modifies toi-même.
 
+## Vérifier l’écoute
+
+Dans **En direct**, une phrase grisée a bien été reconnue. En mode « quand on
+l'appelle », dis « Amadeus, tu m’entends ? » pour déclencher une réponse.
+
+Si la transcription sur carte graphique dépasse quatre secondes, le serveur
+confie la phrase au processeur. Il utilise un modèle Whisper déjà installé
+(`base`, `small` ou le modèle configuré, dans cet ordre). **En direct** signale
+le passage au secours et le retour à la carte graphique. Si le serveur entier
+ne répond plus, le client passe à la phrase suivante après quinze secondes.
+
+Sur Discord, si le fournisseur choisi signale un solde épuisé (erreur 402),
+le dialogue et la modération utilisent le prochain modèle configuré pendant
+cinq minutes. Le choix enregistré reste le même.
+
 ## Fonctionnement
 
 ```

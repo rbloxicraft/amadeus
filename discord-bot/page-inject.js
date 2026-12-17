@@ -115,10 +115,13 @@
       const rms = Math.sqrt(s / x.length);
       const dur = x.length / 48000;
       if (rms > THRESH) { st.loud += dur; st.quiet = 0; } else { st.quiet += dur; }
-      if (st.on || rms > THRESH) { st.chunks.push(new Float32Array(x)); st.len += dur; }
-      else { st.chunks = st.chunks.slice(-4); st.len = st.chunks.length * dur; }   // un peu d'avant
       if (!st.on && st.loud >= 0.15) st.on = true;
       if (!st.on && st.quiet > 0.4) st.loud = 0;
+      // Garder les 170 ms qui précèdent la voix, y compris les syllabes faibles.
+      // Un bruit isolé finit ainsi par sortir du tampon avant la phrase suivante.
+      st.chunks.push(new Float32Array(x));
+      if (!st.loud && st.chunks.length > 4) st.chunks = st.chunks.slice(-4);
+      st.len = st.chunks.length * dur;
       // fin de phrase : un silence de endSilence secondes (réglage « réactivité »)
       if (st.on && (st.quiet >= A.endSilence || st.len > 25)) flush();
     };

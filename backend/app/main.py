@@ -397,9 +397,10 @@ async def api_tts(body: dict, request: Request):
     except BaseException:
         turn.release()
         raise
-    if stream is not None and await request.is_disconnected():
+    if await request.is_disconnected():
         log.info("tts: phrase annulée pendant sa préparation (%s…)", text[:12])
-        stream.close()
+        if stream is not None:
+            stream.close()
         turn.release()
         return Response(status_code=204)
     if stream is not None:
@@ -441,8 +442,7 @@ async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), le
         pcm = await run_in_threadpool(stt.decode, data)
         if CONFIG.DISCORD:
             # Les voix du salon ne constituent pas une référence vocale individuelle.
-            return await run_in_threadpool(stt.transcribe_pcm, pcm, vad=True,
-                                           language=language or "auto", names=names[:300])
+            return await discord_api.transcriber.run(pcm, language or "auto", names[:300])
         mood = (asyncio.ensure_future(run_in_threadpool(emotion.classify, pcm))
                 if emotion.enabled() else None)
         # déjà découpé par le VAD du navigateur : inutile de le repasser dans celui de Whisper
@@ -453,6 +453,8 @@ async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), le
         hint = await run_in_threadpool(voice.summarize, features, words["text"],
                                        await emotion.settle(mood), learn)
         return {**words, "voice": hint}
+    except HTTPException:
+        raise
     except Exception:
         log.exception("Erreur STT")
         raise HTTPException(502, "STT indisponible")

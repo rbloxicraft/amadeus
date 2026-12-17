@@ -104,6 +104,7 @@ def set_brain(brain: str) -> None:
         data["brain"] = brain
         _SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
         _brain = brain
+        _cooldown_until.pop(brain, None)  # réessai volontaire après un rechargement
     log.info("Cerveau : %s (%s)", BRAINS[brain]["label"], BRAINS[brain]["model"])
 
 
@@ -226,10 +227,18 @@ async def _create_routed(**kwargs):
     for i, brain in enumerate(route):
         try:
             return await _create(brain, **kwargs)
-        except openai.RateLimitError as e:
-            if i == len(route) - 1:
+        except openai.APIStatusError as e:
+            balance_exhausted = CONFIG.DISCORD and e.status_code == 402
+            if i == len(route) - 1 or (e.status_code != 429 and not balance_exhausted):
                 raise
-            _rate_limited(brain, e)
+            if e.status_code == 429:
+                _rate_limited(brain, e)
+            else:
+                # Un solde épuisé n'est pas un quota par minute. La même route
+                # sert au dialogue et au juge de modération.
+                _cooldown_until[brain] = time.monotonic() + 300
+                log.warning("%s : solde insuffisant (402), relais par %s pendant 5 min",
+                            BRAINS[brain]["label"], BRAINS[route[i + 1]]["label"])
 
 
 def read_usage(usage) -> dict:

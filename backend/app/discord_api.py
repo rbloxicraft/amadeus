@@ -1,11 +1,13 @@
 """Routes du salon Discord, montées uniquement dans le processus Discord."""
 import asyncio
+import logging
+import time
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import discord_cfg, moderation
+from . import discord_cfg, moderation, stt
 from .config import CONFIG
 from .persona import DISCORD_ADDENDUM
 
@@ -84,6 +86,59 @@ class _Hub:
 
 
 _hub = _Hub()
+log = logging.getLogger("amadeus.discord")
+
+
+class _Transcriber:
+    """Un seul calcul en vol par modèle, même si le pilote graphique ne répond plus."""
+
+    def __init__(self):
+        self.primary = None
+        self.backup = None
+        self.slow = False
+
+    def _notify(self, slow: bool) -> None:
+        if self.slow == slow:
+            return
+        self.slow = slow
+        msg = ("Whisper ralentit sur la carte graphique. Relais sur le processeur."
+               if slow else "Whisper a repris sur la carte graphique.")
+        log.info(msg)
+        _hub.note({"kind": "info", "text": msg, "t": int(time.time() * 1000)})
+
+    async def run(self, pcm, language: str, names: str, *, gpu_timeout=4.0, cpu_timeout=6.0):
+        options = dict(language=language, names=names)
+        # Annuler une coroutine ne libère pas un calcul CUDA natif. Conserver sa
+        # tâche et ignorer son résultat tardif, sans empiler de requêtes derrière.
+        if self.primary is None or self.primary.done():
+            if self.primary is not None and not self.primary.cancelled():
+                self.primary.exception()
+            task = self.primary = asyncio.create_task(
+                asyncio.to_thread(stt.transcribe_pcm, pcm, vad=True, **options))
+            done, _ = await asyncio.wait({task}, timeout=gpu_timeout if stt.on_gpu() else 12)
+            if done:
+                result = task.result()
+                self._notify(False)
+                return result
+        if not stt.on_gpu():
+            raise HTTPException(503, "Whisper est occupé")
+        self._notify(True)
+        if self.backup is not None:
+            if not self.backup.done():
+                raise HTTPException(503, "Transcription de secours occupée")
+            if not self.backup.cancelled():
+                self.backup.exception()
+        backup = self.backup = asyncio.create_task(
+            asyncio.to_thread(stt.transcribe_backup, pcm, **options))
+        done, _ = await asyncio.wait({backup}, timeout=cpu_timeout)
+        if not done:
+            raise HTTPException(503, "Délai de transcription de secours dépassé")
+        return backup.result()
+
+
+transcriber = _Transcriber()
+
+
 _STAGE_KEYS = ("background", "divergence", "view_2d", "stream_width", "stream_height",
                "stream_subtitles", "subtitle_japanese")
 
