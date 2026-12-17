@@ -56,10 +56,12 @@ class Avatar {
     this._talk = 0;          /* 0 = se tait, 1 = parle (lissé) */
   }
 
-  init(canvas) {
+  init(canvas, { maxFps = 0, maxPixelRatio = 2 } = {}) {
     this.canvas = canvas;
+    this.frameInterval = maxFps ? 1000 / maxFps : 0;
+    this.nextFrame = 0;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, maxPixelRatio));
     this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -236,8 +238,12 @@ class Avatar {
 
   /* ---------------- boucle de rendu ---------------- */
 
-  _tick() {
-    requestAnimationFrame(() => this._tick());
+  _tick(now = performance.now()) {
+    requestAnimationFrame((t) => this._tick(t));
+    if (this.frameInterval) {
+      if (now + 1 < this.nextFrame) return;
+      this.nextFrame = Math.max(this.nextFrame + this.frameInterval, now + this.frameInterval / 2);
+    }
     if (this.paused) { this.clock.getDelta(); return; }   /* portrait 2D affiché : pas de rendu 3D */
     const dt = Math.min(this.clock.getDelta(), 0.1);
     const t = this.clock.elapsedTime;

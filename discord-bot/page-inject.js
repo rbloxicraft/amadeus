@@ -12,7 +12,7 @@
   const note = (m) => { A.log.push(`${new Date().toISOString().slice(11, 19)} ${m}`); A.log.splice(0, Math.max(0, A.log.length - 50)); };
 
   // ---------------------------------------------------------------- micro virtuel
-  let out = null, dest = null, playhead = 0, sources = [], lead = 0.06;
+  let out = null, dest = null, playhead = 0, sources = [], lead = 0.11;
   function outCtx() {
     if (!out) {
       out = new AudioContext({ sampleRate: 48000 });
@@ -27,7 +27,7 @@
   }
   /* b64 : PCM 16 bits mono 48 kHz ; first : 1er morceau d'une phrase (le silence avant
      n'est pas un retard). Renvoie le délai (s) avant que ce morceau commence. */
-  A.play = (b64, first) => {
+  A.play = (b64, first, complete) => {
     const ctx = outCtx();
     const bin = atob(b64);
     const n = bin.length >> 1;
@@ -41,18 +41,18 @@
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(dest);
-    // avance avant lecture : la voix arrive au fil de la synthèse. Si elle prend du retard
-    // au milieu d'une phrase (carte graphique chargée), il y aurait un trou : l'avance
-    // grandit alors (jusqu'à 0,5 s), puis redescend doucement quand tout va bien
+    // L'avance ne s'applique qu'au démarrage. Repartir de « maintenant + avance »
+    // à chaque bloc insérait des silences même si le bloc arrivait à temps.
     const now = ctx.currentTime;
-    if (!first && playhead > 0 && playhead < now) lead = Math.min(0.5, lead + 0.15);
-    else lead = Math.max(0.06, lead - 0.005);
-    const t = Math.max(now + lead, playhead);
+    const gap = !first && playhead ? Math.max(0, now - playhead) : 0;
+    const t = Math.max(playhead, now + (first && !complete ? lead : 0.006));
+    if (gap) lead = Math.min(0.2, lead + gap);
+    else if (first && !complete) lead = Math.max(0.09, lead - 0.01);
     src.start(t);
     playhead = t + buf.duration;
     sources.push(src);
     src.onended = () => { sources = sources.filter((s) => s !== src); };
-    return t - now;
+    return { delay: t - now, gap };
   };
   A.stop = () => {
     for (const s of sources) { try { s.stop(); } catch { /* déjà fini */ } }
@@ -93,7 +93,16 @@
   window.WebSocket = HookedWS;
 
   // ---------------------------------------------------------------- écoute de chaque participant
-  let cap = null;
+  let cap = null, lastFrame = 0;
+  A.audioState = () => {
+    for (const ctx of [cap, out]) {
+      if (ctx?.state === 'suspended') ctx.resume().catch(() => {});
+    }
+    return {
+      tracks: A.tracks, input: cap?.state, output: out?.state,
+      lastFrameMs: lastFrame ? Math.round(performance.now() - lastFrame) : null,
+    };
+  };
   const THRESH = 0.012;           // niveau considéré comme de la voix
   function capture(receiver, track) {
     cap = cap || new AudioContext({ sampleRate: 48000 });
@@ -109,6 +118,7 @@
     const proc = cap.createScriptProcessor(2048, 1, 1);      // blocs de 43 ms
     const st = { on: false, chunks: [], loud: 0, quiet: 0, len: 0 };
     proc.onaudioprocess = (ev) => {
+      lastFrame = performance.now();
       const x = ev.inputBuffer.getChannelData(0);
       let s = 0;
       for (let i = 0; i < x.length; i++) s += x[i] * x[i];

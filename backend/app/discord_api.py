@@ -106,8 +106,13 @@ class _Transcriber:
         log.info(msg)
         _hub.note({"kind": "info", "text": msg, "t": int(time.time() * 1000)})
 
-    async def run(self, pcm, language: str, names: str, *, gpu_timeout=4.0, cpu_timeout=6.0):
+    async def run(self, pcm, language: str, names: str, *, synthesizing=False,
+                  gpu_timeout=4.0, cpu_timeout=6.0):
         options = dict(language=language, names=names)
+        # Une inférence CUDA concurrente peut interrompre GPT-SoVITS entre deux
+        # blocs de son. Pendant la synthèse, continuer à écouter sur le CPU.
+        if synthesizing and stt.on_gpu() and stt.fast_backup_ready:
+            return await self._cpu(pcm, options, cpu_timeout)
         # Annuler une coroutine ne libère pas un calcul CUDA natif. Conserver sa
         # tâche et ignorer son résultat tardif, sans empiler de requêtes derrière.
         if self.primary is None or self.primary.done():
@@ -123,6 +128,9 @@ class _Transcriber:
         if not stt.on_gpu():
             raise HTTPException(503, "Whisper est occupé")
         self._notify(True)
+        return await self._cpu(pcm, options, cpu_timeout)
+
+    async def _cpu(self, pcm, options, cpu_timeout):
         if self.backup is not None:
             if not self.backup.done():
                 raise HTTPException(503, "Transcription de secours occupée")

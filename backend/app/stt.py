@@ -30,6 +30,7 @@ _load_lock = threading.Lock()
 _infer_lock = threading.Lock()
 _backup_lock = threading.Lock()
 _backup = None
+fast_backup_ready = False
 
 
 def _add_cuda_dll_dirs() -> None:
@@ -163,29 +164,42 @@ def on_gpu() -> bool:
     return _model_device == "cuda"
 
 
-def transcribe_backup(audio: np.ndarray, *, language: str, names: str) -> dict:
-    """Secours Discord indépendant du verrou CUDA. Aucun téléchargement dans le vocal."""
+def _load_backup(names):
     from faster_whisper import WhisperModel
 
     global _backup
     with _backup_lock:
-        if _backup is None:
-            options = dict(device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
-            for name in dict.fromkeys(("base", "small", CONFIG.STT_MODEL)):
-                try:
-                    _backup = WhisperModel(name, **options)
-                except (OSError, ValueError):
-                    if name == CONFIG.STT_MODEL:
-                        raise
-                else:
-                    log.info("Secours Discord : Whisper %s sur CPU", name)
-                    break
-    return _transcribe(_backup, audio, vad=True, partial=False, language=language, names=names,
+        if _backup is not None:
+            return _backup
+        for name in dict.fromkeys(names):
+            try:
+                _backup = WhisperModel(name, device="cpu", compute_type="int8",
+                                       cpu_threads=4, local_files_only=True)
+            except (OSError, ValueError):
+                continue
+            log.info("Secours Discord : Whisper %s sur CPU", name)
+            return _backup
+    return None
+
+
+def transcribe_backup(audio: np.ndarray, *, language: str, names: str) -> dict:
+    """Secours Discord indépendant du verrou CUDA. Aucun téléchargement dans le vocal."""
+    model = _load_backup(("base", "small", CONFIG.STT_MODEL))
+    if model is None:
+        raise RuntimeError("Aucun modèle Whisper local disponible en secours")
+    return _transcribe(model, audio, vad=True, partial=False, language=language, names=names,
                        lock=_backup_lock)
 
 
 def warmup() -> None:
+    global fast_backup_ready
     get_model()
+    if CONFIG.DISCORD and on_gpu():
+        # Pendant la synthèse, seul le petit modèle local tient le rythme du salon.
+        try:
+            fast_backup_ready = _load_backup(("base",)) is not None
+        except Exception as e:
+            log.warning("Préchargement du secours vocal impossible (%s)", e)
 
 
 def partials_enabled() -> bool:

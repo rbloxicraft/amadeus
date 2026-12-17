@@ -155,7 +155,7 @@ def gptsovits_reachable() -> bool:
 def _gs_payload(text: str, emotion: str | None, streaming: bool) -> dict:
     lang = detect_lang(text)
     ref = _ref(emotion)
-    return {
+    payload = {
         "text": text,
         "text_lang": lang if lang in _GS_LANGS else "ja",
         "ref_audio_path": ref["audio"],
@@ -170,6 +170,13 @@ def _gs_payload(text: str, emotion: str | None, streaming: bool) -> dict:
         "top_k": CONFIG.TTS_TOP_K,
         "top_p": CONFIG.TTS_TOP_P,
     }
+    if CONFIG.DISCORD and streaming:
+        # Premier bloc de 400 ms de son, puis pauses courtes entre les segments.
+        # Conserver le découpage japonais pour éviter de perdre une fin de phrase.
+        payload["fragment_interval"] = 0.1
+        if CONFIG.TTS_STREAMING_MODE == 3:
+            payload["min_chunk_length"] = 12
+    return payload
 
 
 # ---------------------------------------------------------------- cache

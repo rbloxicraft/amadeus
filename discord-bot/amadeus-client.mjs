@@ -94,7 +94,7 @@ function sendStatus() {
   hubSend({
     type: 'status', user: client.user?.globalName || client.user?.username || null,
     guild: ch ? g.name : null, channel: ch?.name || null,
-    connected: !!ch, streaming: !!v?.streaming, members,
+    connected: !!ch, streaming: !!v?.streaming, members, audio: state.audio,
     thinking: state.thinking, speaking: state.speaking,
     guilds: [...client.guilds.cache.values()].map((gg) => ({
       id: gg.id, name: gg.name,
@@ -271,7 +271,11 @@ async function keepAlive() {
     try {
       if (settings && client.isReady()) {
         // la page Discord a pu se recharger : réglage d'écoute remis à chaque tour
-        await page.evaluate((s) => { if (window.__amadeus) window.__amadeus.endSilence = s; }, settings.end_silence_s);
+        state.audio = await page.evaluate((s) => {
+          if (!window.__amadeus) return null;
+          window.__amadeus.endSilence = s;
+          return window.__amadeus.audioState();
+        }, settings.end_silence_s);
         const pageIn = await pageInVoice();
         const here = inVoice() && pageIn;
         if (here !== state.here) { state.here = here; sendStatus(); }
@@ -321,9 +325,6 @@ function repetitive(text) {
   for (const w of words) counts[w] = (counts[w] || 0) + 1;
   return Math.max(...Object.values(counts)) / words.length >= 0.6;
 }
-
-/* chronométrage de la dernière réponse (journal) */
-const timing = { end: 0, stt: 0 };
 
 /* File de transcription : UNE phrase à la fois chez Whisper. Envoyer tout en parallèle
    (chaque bout de phrase de chaque personne) saturait le GPU : la file grossissait sans
@@ -394,9 +395,8 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   clearTimeout(p.timer);
   p.timer = setTimeout(() => {
     pending.delete(userId);
-    Object.assign(timing, { end: p.end, stt: p.stt });
-    heard(userId, p.texts.join(' '), p.start);
-  }, 120);   // regroupe deux bouts de phrase transcrits presque ensemble (Whisper ralenti)
+    heard(userId, p.texts.join(' '), p.start, { end: p.end, stt: p.stt });
+  }, 40);   // regroupe les bouts transcrits presque ensemble
   pending.set(userId, p);
 }
 
@@ -457,7 +457,7 @@ const busy = () => state.thinking || state.speaking || pumping || queue.length >
    aussi longtemps qu'elle enchaîne. Compte : avoir COMMENCÉ à parler (tStart) dans le délai
    après la fin de la voix d'Amadeus (fin de phrase et transcription non décomptées). Ce
    qu'elle dit pendant qu'Amadeus lui répond encore est gardé et traité juste après. */
-function heard(userId, text, tStart = Date.now()) {
+function heard(userId, text, tStart, timing) {
   const who = nameOf(userId);
   const named = calls(text);
   const isOwner = settings.owner_id && userId === settings.owner_id;
@@ -481,13 +481,13 @@ function heard(userId, text, tStart = Date.now()) {
   if (answer && busy()) {
     if (named && settings.interruptible) interrupt();
     else if (followUp && text.split(/\s+/).length >= 2) {   // pas un « mdr » / bruit isolé
-      deferred = { userId, who, text: deferred?.userId === userId ? `${deferred.text} ${text}` : text };
+      deferred = { userId, who, timing, text: deferred?.userId === userId ? `${deferred.text} ${text}` : text };
       return;
     } else { remember(`${who}: ${text}`); return; }
   }
   if (!answer) { remember(`${who}: ${text}`); return; }
   follow = { userId, until: 0 };
-  reply(userId, who, text).catch(replyFailed);
+  reply(userId, who, text, timing).catch(replyFailed);
 }
 
 /* Amadeus a fini de parler : répond à ce que la personne a enchaîné entre-temps */
@@ -496,7 +496,7 @@ function flushDeferred() {
   const d = deferred;
   deferred = null;
   follow = { userId: d.userId, until: 0 };
-  reply(d.userId, d.who, d.text).catch(replyFailed);
+  reply(d.userId, d.who, d.text, d.timing).catch(replyFailed);
 }
 
 // ------------------------------------------------------------ modération
@@ -574,8 +574,8 @@ setInterval(() => { if (client.isReady() && Object.keys(mutes).length) liftMutes
 // ------------------------------------------------------------ répondre
 
 function replyFailed(e) {
-  state.thinking = false;
   if (e?.name === 'AbortError') return;      // coupée par une nouvelle question : normal
+  state.thinking = false;
   log('réponse :', e.message);
   adminLog('error', null, `Réponse impossible : ${e.message}`);
 }
@@ -598,7 +598,7 @@ function interrupt() {
   state.thinking = false;
 }
 
-async function reply(userId, who, text) {
+async function reply(userId, who, text, timing) {
   const my = ++turn;
   state.thinking = true;
   sendStatus();
@@ -631,8 +631,9 @@ async function reply(userId, who, text) {
       if (!data) continue;
       const d = JSON.parse(data);
       if (ev === 'say') {
-        if (!lines.size) timing.say = Date.now();
-        lines.set(d.i, say(d.ja, d.emotion));
+        // Une autre personne peut parler pendant la synthèse de cette réponse.
+        const first = !lines.size && timing ? { ...timing, say: Date.now() } : null;
+        lines.set(d.i, say(d.ja, d.emotion, first));
       }
       else if (ev === 'line') {
         const it = lines.get(d.i);
@@ -688,11 +689,11 @@ function voiceStream(text, emotion, signal) {
   return st;
 }
 
-function say(ja, emotion) {
+function say(ja, emotion, timing) {
   const abort = new AbortController();
-  const item = { ja, emotion, fr: '', abort, voice: voiceStream(ja, emotion, abort.signal) };
+  const item = { ja, emotion, timing, fr: '', abort, voice: voiceStream(ja, emotion, abort.signal) };
   queue.push(item);
-  pump();
+  pump().catch(replyFailed);
   return item;
 }
 
@@ -712,6 +713,7 @@ async function pump() {
   if (pumping) return;
   pumping = true;
   const my = turn;
+  let mouth;
   try {
     while (queue.length && my === turn) {
       const it = queue.shift();
@@ -722,7 +724,7 @@ async function pump() {
       setSpeaking(true);
       const env = [];
       let t0 = 0;
-      const mouth = setInterval(() => {
+      mouth = setInterval(() => {
         if (!t0) return;
         const k = Math.floor((Date.now() - t0) / 40);
         hubSend({ type: 'mouth', v: Number(Math.min(1, (env[k] || 0) * 5.5).toFixed(3)) });
@@ -733,27 +735,33 @@ async function pump() {
         await v.next();
         if (my !== turn) break;
         const avail = Buffer.concat([carry, ...v.chunks.splice(0)]);
-        // morceaux d'au moins 100 ms (moins d'appels à la page), longueur paire
-        if (avail.length < 9600 && !v.done) { carry = avail; continue; }
+        // Ne pas retenir la fin d'un bloc jusqu'à l'arrivée du suivant.
+        if (!t0 && avail.length < 3840 && !v.done) { carry = avail; continue; }
         const n = avail.length - (avail.length % 2);
         carry = avail.subarray(n);
         if (n) {
           const pcm = Buffer.from(avail.subarray(0, n));          // copie alignée
           const s16 = new Int16Array(pcm.buffer, pcm.byteOffset, n >> 1);
           if (vol !== 1) for (let i = 0; i < s16.length; i++) s16[i] = Math.max(-32768, Math.min(32767, Math.round(s16[i] * vol)));
-          for (let i = 0; i + 1920 <= s16.length; i += 1920) {   // enveloppe : 40 ms à 48 kHz
-            let acc = 0;
-            for (let j = i; j < i + 1920; j++) { const s = s16[j] / 32768; acc += s * s; }
-            env.push(Math.sqrt(acc / 1920));
-          }
-          const delay = await page.evaluate((b, first) => window.__amadeus.play(b, first), pcm.toString('base64'), !t0);
+          const { delay, gap } = await page.evaluate((b, first, done) => window.__amadeus.play(b, first, done),
+            pcm.toString('base64'), !t0, v.done);
+          if (my !== turn) break;
+          const start = Date.now() + Math.round(delay * 1000);
+          if (gap > 0.02) log(`voix : manque de son pendant ${Math.round(gap * 1000)} ms`);
           if (!t0) {
-            t0 = Date.now() + Math.round((delay || 0.06) * 1000);   // la bouche suit le son
-            if (timing.end && timing.say) {
+            t0 = start;
+            const timing = it.timing;
+            if (timing) {
               const f = (t) => ((t - timing.end) / 1000).toFixed(1);
               log(`délais depuis la fin de la phrase : texte reconnu ${f(timing.stt)} s, 1re phrase du cerveau ${f(timing.say)} s, 1er son ${f(t0)} s`);
-              timing.end = 0; timing.say = 0;
             }
+          }
+          const offset = Math.round((start - t0) / 40);
+          for (let i = 0; i < s16.length; i += 1920) {   // enveloppe : 40 ms à 48 kHz
+            let acc = 0;
+            const end = Math.min(i + 1920, s16.length);
+            for (let j = i; j < end; j++) { const s = s16[j] / 32768; acc += s * s; }
+            env[offset + i / 1920] = Math.sqrt(acc / (end - i));
           }
         }
         if (v.done && !v.chunks.length) break;
@@ -769,6 +777,7 @@ async function pump() {
       hubSend({ type: 'mouth', v: 0 });
     }
   } finally {
+    clearInterval(mouth);
     pumping = false;
     current = null;
     if (!queue.length) {
@@ -777,7 +786,7 @@ async function pump() {
       if (follow.userId) follow.until = Date.now() + settings.follow_seconds * 1000;
       if (!state.thinking) setTimeout(flushDeferred, 0);
     }
-    if (queue.length && my !== turn) pump();
+    if (queue.length) pump().catch(replyFailed);
     sendStatus();
   }
 }

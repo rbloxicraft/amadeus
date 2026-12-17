@@ -73,6 +73,10 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
 Dans **En direct**, une phrase grisée a bien été reconnue. En mode « quand on
 l'appelle », dis « Amadeus, tu m’entends ? » pour déclencher une réponse.
 
+Pendant la synthèse vocale, Amadeus laisse la carte graphique générer le son
+et continue d’écouter sur le processeur si Whisper `base` est déjà installé.
+Elle reprend le modèle habituel dès la fin de la synthèse.
+
 Si la transcription sur carte graphique dépasse quatre secondes, le serveur
 confie la phrase au processeur. Il utilise un modèle Whisper déjà installé
 (`base`, `small` ou le modèle configuré, dans cet ordre). **En direct** signale

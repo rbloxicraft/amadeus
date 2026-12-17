@@ -21,7 +21,9 @@ class ScreenBg {
     this._loop = this._loop.bind(this);
   }
 
-  init(canvas) {
+  init(canvas, { maxFps = 30, maxPixelRatio = 2 } = {}) {
+    this.frameInterval = Math.floor(1000 / maxFps);
+    this.maxPixelRatio = maxPixelRatio;
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -39,7 +41,7 @@ class ScreenBg {
 
   _resize() {
     if (!this.on) return;
-    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const dpr = Math.min(devicePixelRatio || 1, this.maxPixelRatio);
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     if (!w || !h) return;
     for (const c of [this.canvas, this.text, this.soft]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
@@ -202,7 +204,7 @@ class ScreenBg {
   _loop(now) {
     if (!this.on) return;
     this._raf = requestAnimationFrame(this._loop);
-    if (this.reduced || now - this._last < 33) return;
+    if (this.reduced || now - this._last < this.frameInterval) return;
     this._last = now;
     this._draw(now);
   }

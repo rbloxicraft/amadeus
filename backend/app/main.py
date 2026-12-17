@@ -44,15 +44,25 @@ log = logging.getLogger("amadeus")
 # ------------------------------------------------------------------ démarrage
 
 _warm = {"memory": False, "stt": False}
+_loading_memory = threading.Event()
 
 
-def _warmup() -> None:
-    """Précharge les modèles lourds pour que le 1er message/la 1re phrase soient rapides."""
+def _warmup_memory() -> None:
     try:
         memory.warmup()
         _warm["memory"] = True
     except Exception:
         log.exception("Préchargement mémoire impossible")
+    finally:
+        _loading_memory.clear()
+
+
+def _warmup() -> None:
+    """En vocal, Whisper peut écouter pendant le chargement des souvenirs."""
+    if CONFIG.DISCORD:
+        threading.Thread(target=_warmup_memory, name="memory-warmup", daemon=True).start()
+    else:
+        _warmup_memory()
     if CONFIG.STT_PRELOAD:
         try:
             stt.warmup()
@@ -64,6 +74,7 @@ def _warmup() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _loading_memory.set()
     threading.Thread(target=_warmup, name="warmup", daemon=True).start()
     threading.Thread(target=tts.warmup, name="tts-warmup", daemon=True).start()
     log.info("Amadeus en ligne → http://127.0.0.1:%d", CONFIG.PORT)
@@ -159,6 +170,10 @@ def _forget_turn(session_id: str, user: str) -> None:
 
 
 def _retrieve_for(session_id: str, query: str) -> list[dict]:
+    # Le profil et l'historique restent disponibles pendant le chargement de
+    # l'index. Attendre son verrou peut retarder la première réponse de 20 s.
+    if CONFIG.DISCORD and _loading_memory.is_set():
+        return []
     history, _ = _session_view(session_id)
     return memory.retrieve_relevant(
         query, exclude_users={m["content"] for m in history if m["role"] == "user"})
@@ -442,7 +457,8 @@ async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), le
         pcm = await run_in_threadpool(stt.decode, data)
         if CONFIG.DISCORD:
             # Les voix du salon ne constituent pas une référence vocale individuelle.
-            return await discord_api.transcriber.run(pcm, language or "auto", names[:300])
+            return await discord_api.transcriber.run(pcm, language or "auto", names[:300],
+                                                     synthesizing=_gs_lock.locked())
         mood = (asyncio.ensure_future(run_in_threadpool(emotion.classify, pcm))
                 if emotion.enabled() else None)
         # déjà découpé par le VAD du navigateur : inutile de le repasser dans celui de Whisper

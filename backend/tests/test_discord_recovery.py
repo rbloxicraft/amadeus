@@ -13,6 +13,21 @@ from app.config import CONFIG
 
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
+    async def test_synthesis_gets_gpu_while_local_cpu_model_listens(self):
+        transcriber = discord_api._Transcriber()
+        with patch.object(stt, "on_gpu", return_value=True), \
+                patch.object(stt, "fast_backup_ready", True), \
+                patch.object(stt, "transcribe_pcm", return_value="gpu") as primary, \
+                patch.object(stt, "transcribe_backup", return_value="cpu") as backup, \
+                patch.object(discord_api._hub, "note") as note:
+            self.assertEqual(await transcriber.run("a", "fr", "Max", synthesizing=True), "cpu")
+            backup.assert_called_once_with("a", language="fr", names="Max")
+            primary.assert_not_called()
+            self.assertEqual(await transcriber.run("b", "fr", ""), "gpu")
+            with patch.object(stt, "fast_backup_ready", False):
+                self.assertEqual(await transcriber.run("c", "fr", "", synthesizing=True), "gpu")
+            note.assert_not_called()
+
     async def test_gpu_blocked_then_recovered(self):
         transcriber = discord_api._Transcriber()
         release = threading.Event()

@@ -1,8 +1,8 @@
 /* Scène du stream Discord : l'avatar 3D, le fond et le compteur, pilotés par le client
    Discord. Il envoie (via le backend, websocket /ws/stage) le niveau de sa voix pour la
    bouche, l'émotion de chaque phrase et les changements de ligne d'univers. */
-import { avatar } from './avatar.js?v=27';
-import { screenBg } from './screenbg.js?v=5';
+import { avatar } from './avatar.js?v=28';
+import { screenBg } from './screenbg.js?v=6';
 import { divergence } from './divergence.js?v=1';
 
 let level = 0;          /* ouverture de bouche visée (0..1), envoyée par le bot */
@@ -50,8 +50,10 @@ function connect() {
 
 async function boot() {
   divergence.init();
-  avatar.init(document.querySelector('#scene'));
-  screenBg.init(document.querySelector('#screen-bg'));
+  // La scène et son aperçu partagent le GPU avec Whisper et GPT-SoVITS.
+  const preview = window.self !== window.top;
+  avatar.init(document.querySelector('#scene'), { maxFps: preview ? 12 : 30, maxPixelRatio: 1 });
+  screenBg.init(document.querySelector('#screen-bg'), { maxFps: preview ? 10 : 20, maxPixelRatio: 1 });
   /* bouche : le niveau de la voix, lissé (ouverture rapide, fermeture plus douce) */
   avatar.lipSource = () => {
     if (performance.now() - lastMouth > 400) level = 0;   /* plus de nouvelles : bouche fermée */

@@ -15,7 +15,7 @@ test('conserve le début faible, oublie le bruit ancien et identifie la piste', 
   };
   const proc = { connect() {} };
   runInNewContext(readFileSync(new URL('../page-inject.js', import.meta.url), 'utf8'), {
-    window, navigator: { mediaDevices: { getUserMedia() {} } }, btoa,
+    window, navigator: { mediaDevices: { getUserMedia() {} } }, btoa, performance,
     MediaStream: class {},
     Audio: class { async play() {} },
     AudioContext: class {
@@ -48,4 +48,38 @@ test('conserve le début faible, oublie le bruit ancien et identifie la piste', 
   assert.equal(pcm.readInt16LE(0), Math.round(0.009 * 32767));
   assert.equal(pcm.readInt16LE(6000), Math.round(0.1 * 32767));
   assert.equal(seconds, 24 * 2048 / 48000);
+  assert.equal(window.__amadeus.audioState().tracks, 1);
+  assert.ok(window.__amadeus.audioState().lastFrameMs >= 0);
+});
+
+test('enchaîne les blocs sans silence ajouté et repart immédiatement après un retard', () => {
+  const starts = [];
+  let now = 0;
+  const window = { WebSocket: class {}, RTCPeerConnection: class {} };
+  runInNewContext(readFileSync(new URL('../page-inject.js', import.meta.url), 'utf8'), {
+    window, navigator: { mediaDevices: { getUserMedia() {} } }, atob,
+    AudioContext: class {
+      get currentTime() { return now; }
+      createMediaStreamDestination() { return {}; }
+      createGain() { return { gain: {}, connect() {} }; }
+      createOscillator() { return { frequency: {}, connect() {}, start() {} }; }
+      createBuffer(_, length, rate) {
+        return { duration: length / rate, getChannelData: () => new Float32Array(length) };
+      }
+      createBufferSource() { return { connect() {}, start(t) { starts.push(t); }, stop() {} }; }
+    },
+  });
+  const audio = window.__amadeus;
+  const pcm = Buffer.alloc(38400).toString('base64'); // 400 ms
+  audio.play(pcm, true, false);
+  now = starts[0] + 0.38;
+  assert.equal(audio.play(pcm, false, false).gap, 0);
+  assert.equal(starts[1], starts[0] + 0.4);
+  now = starts[1] + 0.48;
+  const late = audio.play(pcm, false, false);
+  assert.equal(Math.round(late.gap * 1000), 80);
+  assert.ok(late.delay < 0.01);
+  audio.stop();
+  assert.equal(audio.remaining(), 0);
+  assert.ok(audio.play(pcm, true, true).delay < 0.01);
 });

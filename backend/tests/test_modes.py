@@ -84,6 +84,16 @@ class Modes(unittest.TestCase):
             self.assertEqual("mot-test" in str(messages), discord)
             self.assertEqual("Discord voice channel" in messages[0]["content"], discord)
 
+        with patch.object(memory, "retrieve_relevant", return_value=[{"user": "ancien"}]) as lookup:
+            main._loading_memory.set()
+            try:
+                hits = main._retrieve_for("test", "Bonjour")
+                self.assertEqual(lookup.called, not discord)
+                self.assertEqual(bool(hits), not discord)
+            finally:
+                main._loading_memory.clear()
+            self.assertEqual(main._retrieve_for("test", "Bonjour"), [{"user": "ancien"}])
+
         model = Mock()
         model.transcribe.return_value = ([SimpleNamespace(text="Salut")], SimpleNamespace(language="fr"))
         with patch.object(stt, "get_model", return_value=model):
