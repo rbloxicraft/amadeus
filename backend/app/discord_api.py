@@ -1,0 +1,173 @@
+"""Routes du salon Discord, montées uniquement dans le processus Discord."""
+import asyncio
+
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
+
+from . import discord_cfg, moderation
+from .config import CONFIG
+from .persona import DISCORD_ADDENDUM
+
+router = APIRouter()
+
+
+def voice_prompt(persona: str, said: str, body: dict) -> tuple[str, str, str]:
+    """Contexte du salon pour ce tour. Seuls le locuteur et sa phrase vont en mémoire."""
+    cfg = discord_cfg.load()
+    limit = max(1, min(4, cfg["max_lines"]))
+    persona += DISCORD_ADDENDUM.format(max_lines=limit)
+    if cfg["ban_words"]:
+        persona += ("\nBanned words on this server — never say them, in any spelling: "
+                    + ", ".join(cfg["ban_words"]) + ".")
+    parts = []
+    present = [str(n)[:80] for n in (body.get("present") or [])[:30]]
+    if present:
+        parts.append("People in the voice channel (nickname = Discord name). Use the spoken "
+                     "names without underscores or platform suffixes: " + ", ".join(present))
+    context = [str(line)[:300] for line in (body.get("context") or [])[-30:]]
+    if context:
+        parts.append("Recent conversation (not addressed to you):\n" + "\n".join(context))
+    parts.append(f"[speech-to-text] {said}")
+    return persona, f"at most {limit} line(s)", "\n\n".join(parts)
+
+
+@router.post("/api/moderate")
+async def api_moderate(body: dict):
+    """Discord : la phrase adressée à Amadeus l'insulte-t-elle ? (jugée à part de la
+    réponse, qui peut être coupée)"""
+    message = (body.get("message") or "").strip()[:500]
+    before = [str(l)[:200] for l in (body.get("before") or [])][-3:]
+    if not message:
+        return {"insult": False}
+    return {"insult": await moderation.is_insult((body.get("speaker") or "")[:60], message, before)}
+
+
+# ------------------------------------------------------------------ Discord : hub temps réel
+# Le client Discord (discord-bot/amadeus-client.mjs) et la scène (/stage, partagée en
+# Go Live) se connectent ici en websocket : réglages et ordres vers le client ; bouche,
+# émotion, sous-titres, compteur vers la scène. La page /admin lit l'état par /api/discord/status.
+
+class _Hub:
+    def __init__(self) -> None:
+        self.bots: set[WebSocket] = set()
+        self.stages: set[WebSocket] = set()
+        self.status: dict = {}
+        self.log: list[dict] = []          # derniers échanges entendus / dits (page admin)
+        self.total = 0                     # nombre d'entrées depuis le démarrage
+
+    async def send(self, targets: set[WebSocket], msg: dict) -> None:
+        # un client qui ne lit plus (navigateur figé, orphelin) est abandonné au lieu de
+        # bloquer le relais : la bouche est envoyée 25 fois par seconde
+        for ws in list(targets):
+            try:
+                await asyncio.wait_for(ws.send_json(msg), timeout=0.5)
+            except Exception:
+                targets.discard(ws)
+                try:
+                    await asyncio.wait_for(ws.close(), timeout=0.5)
+                except Exception:
+                    pass
+
+    def note(self, entry: dict) -> None:
+        self.log.append(entry)
+        self.total += 1
+        del self.log[:-200]
+
+    def since(self, n: int) -> list[dict]:
+        """Entrées après la n-ième (numérotation continue). Ne garder que les 200 dernières
+        ne doit pas figer la page : avant, la liste plafonnait à 200 et la page, qui
+        demandait « après la 200e », ne recevait plus rien."""
+        if n > self.total:                 # backend relancé pendant que la page était ouverte
+            return list(self.log)
+        return self.log[len(self.log) - min(self.total - n, len(self.log)):] if n < self.total else []
+
+
+_hub = _Hub()
+_STAGE_KEYS = ("background", "divergence", "view_2d", "stream_width", "stream_height",
+               "stream_subtitles", "subtitle_japanese")
+
+
+def _stage_settings(cfg: dict) -> dict:
+    return {k: cfg[k] for k in _STAGE_KEYS}
+
+
+@router.websocket("/ws/{role}")
+async def ws_hub(ws: WebSocket, role: str):
+    # Le client Node n'envoie pas d'Origin. La scène est servie par ce même backend.
+    origin = ws.headers.get("origin")
+    valid = (role == "bot" and origin is None) or (role == "stage" and CONFIG.local_origin(origin))
+    if not valid or ws.client is None or ws.client.host not in ("127.0.0.1", "::1"):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    group = _hub.bots if role == "bot" else _hub.stages
+    group.add(ws)
+    try:
+        cfg = discord_cfg.load()
+        await ws.send_json({"type": "settings", "settings": _stage_settings(cfg) if role == "stage" else cfg})
+        while True:
+            msg = await ws.receive_json()
+            t = msg.get("type")
+            if role != "bot":
+                continue
+            if t == "status":
+                _hub.status = {k: v for k, v in msg.items() if k != "type"}
+            elif t == "log":
+                _hub.note({k: v for k, v in msg.items() if k != "type"})
+            elif t in ("mouth", "emotion", "speaking", "divergence", "subtitle"):
+                await _hub.send(_hub.stages, msg)       # scène : lip-sync et expressions
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        group.discard(ws)
+        if role == "bot" and not _hub.bots:
+            _hub.status = {}
+
+
+def _local_only(request: Request) -> None:
+    if request.client is None or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "page réservée à ce PC")
+
+
+@router.get("/api/discord/settings")
+async def discord_settings(request: Request):
+    _local_only(request)
+    return discord_cfg.load()
+
+
+@router.put("/api/discord/settings")
+async def discord_settings_put(body: dict, request: Request):
+    _local_only(request)
+    cfg = await run_in_threadpool(discord_cfg.save, body)
+    await _hub.send(_hub.bots, {"type": "settings", "settings": cfg})
+    await _hub.send(_hub.stages, {"type": "settings", "settings": _stage_settings(cfg)})
+    return cfg
+
+
+@router.post("/api/discord/command")
+async def discord_command(body: dict, request: Request):
+    """join / leave / stop / say {text} : transmis au client Discord."""
+    _local_only(request)
+    if not _hub.bots:
+        raise HTTPException(503, "Amadeus (Discord) n'est pas lancée")
+    await _hub.send(_hub.bots, {"type": "command", **body})
+    return {"ok": True}
+
+
+@router.get("/api/discord/status")
+async def discord_status(request: Request, since: int = 0):
+    _local_only(request)
+    return {"bot_connected": bool(_hub.bots), "stage_connected": bool(_hub.stages),
+            "status": _hub.status, "log": _hub.since(since), "log_size": _hub.total}
+
+
+@router.get("/stage")
+async def stage_page():
+    return FileResponse(CONFIG.FRONTEND_DIR / "stage.html", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/admin")
+async def admin_page(request: Request):
+    _local_only(request)
+    return FileResponse(CONFIG.FRONTEND_DIR / "admin.html", headers={"Cache-Control": "no-cache"})

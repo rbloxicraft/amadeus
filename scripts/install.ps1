@@ -378,7 +378,7 @@ try {
 
     Title 'Termine'
     Ok 'Amadeus est installe.'
-    Info 'Lance start_amadeus.bat (double-clic) pour demarrer.'
+    Info 'Lance Navigateur.bat ou Discord.bat (double-clic) pour demarrer.'
     Info 'Au premier lancement, Whisper et la memoire telechargent leurs modeles (~2 Go) : compte 1 a 3 min.'
     exit 0
 } catch {

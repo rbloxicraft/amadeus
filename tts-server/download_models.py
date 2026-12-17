@@ -32,7 +32,7 @@ def fetch(repo: str, filename: str, dest_dir: Path) -> Path:
 
 def write_tts_config(ckpt: Path, pth: Path) -> None:
     """Remplace le bloc `custom:` de tts_infer.yaml (chemins relatifs à GPT-SoVITS/,
-    le dossier courant de start_tts.bat : la config survit à un déplacement du projet)."""
+    dossier de travail du moteur de voix même après un déplacement du projet)."""
     yaml_path = GS / "GPT_SoVITS" / "configs" / "tts_infer.yaml"
     out, in_custom = [], False
     for line in yaml_path.read_text(encoding="utf-8").splitlines(keepends=True):

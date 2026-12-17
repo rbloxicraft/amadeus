@@ -43,6 +43,13 @@ def _env_any(keys: tuple[str, ...], default: str) -> str:
 
 
 class Config:
+    # Le lanceur choisit le mode avant l'import des modules de mémoire et de réglages.
+    # Un message HTTP ne peut jamais basculer d'un profil à l'autre.
+    MODE = _env("AMADEUS_MODE", "browser")
+    if MODE not in ("browser", "discord"):
+        raise ValueError(f"Mode Amadeus inconnu : {MODE}")
+    DISCORD = MODE == "discord"
+
     # --- Cerveau principal : n'importe quelle API compatible OpenAI ---
     API_KEY = _env_any(("LLM_API_KEY", "GLM_API_KEY"), "")
     BASE_URL = _env_any(("LLM_BASE_URL", "GLM_BASE_URL"), "https://api.z.ai/api/paas/v4")
@@ -94,19 +101,27 @@ class Config:
     # Analyse du ton de ta voix (débit, hauteur, pauses), transmise à Kurisu
     VOICE_ANALYSIS = _env_bool("VOICE_ANALYSIS", True)
     # emotion2vec, facultatif : voir backend/requirements-emotion.txt
-    VOICE_EMOTION = _env_bool("VOICE_EMOTION", False)
+    VOICE_EMOTION = not DISCORD and _env_bool("VOICE_EMOTION", False)
     VOICE_EMOTION_MIN_CONFIDENCE = float(_env("VOICE_EMOTION_MIN_CONFIDENCE", "0.6"))
     # Démarre la voix sur le début de la 1re phrase, sans attendre sa fin
-    TTS_EARLY_PHRASE = _env_bool("TTS_EARLY_PHRASE", True)
+    # La scène Discord associe un seul bloc audio à chaque ligne de sous-titres.
+    TTS_EARLY_PHRASE = not DISCORD and _env_bool("TTS_EARLY_PHRASE", True)
     TTS_EARLY_PHRASE_MIN_CHARS = int(_env("TTS_EARLY_PHRASE_MIN_CHARS", "8"))
     # Petites réactions pré-générées (« ふーん… ») si la réponse tarde
-    TTS_REACTIONS = _env_bool("TTS_REACTIONS", True)
+    TTS_REACTIONS = not DISCORD and _env_bool("TTS_REACTIONS", True)
 
     # --- Divers ---
     DATA_DIR = (BACKEND_DIR / _env("DATA_DIR", "../data")).resolve()
-    PORT = int(_env("BACKEND_PORT", "8642"))
+    if DISCORD:
+        DATA_DIR = DATA_DIR / "discord"
+    BROWSER_PORT = int(_env("BACKEND_PORT", "8642"))
+    DISCORD_PORT = int(_env("DISCORD_PORT", "8643"))
+    PORT = DISCORD_PORT if DISCORD else BROWSER_PORT
 
     FRONTEND_DIR = ROOT_DIR / "frontend"
+
+    def local_origin(self, origin: str | None) -> bool:
+        return origin in {f"http://127.0.0.1:{self.PORT}", f"http://localhost:{self.PORT}"}
 
     # Modèle d'embedding local multilingue (mémoire Amadeus)
     EMBED_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"

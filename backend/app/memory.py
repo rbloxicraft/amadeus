@@ -10,6 +10,7 @@ async, les appeler via run_in_executor.
 """
 import json
 import logging
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -113,24 +114,39 @@ def store_exchange(user_text: str, reply_text: str) -> None:
         log.exception("Échec du stockage mémoire (non bloquant)")
 
 
+_FIXED_RE = re.compile(r"^## KURISU\b.*?(?=^## |\Z)", re.M | re.S)
+
+
+def _split_fixed(profile: str) -> tuple[str, str]:
+    """Sépare la fiche « ## KURISU » (son personnage, écrite à la main) du reste.
+    Elle ne passe jamais par le résumé automatique : impossible de l'abîmer."""
+    m = _FIXED_RE.search(profile)
+    if not m:
+        return "", profile
+    rest = (profile[:m.start()] + profile[m.end():]).strip()
+    return m.group(0).strip(), re.sub(r"^# MEMORY PROFILE\s*", "", rest)
+
+
 def _update_profile(exchanges: list[dict]) -> None:
     """Fusionne les nouveaux échanges dans le profil via LLM (appel bloquant)."""
     from .llm import complete_sync
     from .persona import SUMMARIZE_PROMPT
 
-    profile = get_profile() or "(empty — first memories)"
+    fixed, profile = _split_fixed(get_profile())
     lines = "\n".join(
         f"- [{e['ts']}] User: {e['user']}\n  Kurisu: {e['kurisu']}" for e in exchanges
     )
     try:
+        # whole : un résumé coupé par la limite de longueur effacerait la fin du profil
         new_profile = complete_sync(
             [{"role": "user",
-              "content": SUMMARIZE_PROMPT.format(profile=profile, exchanges=lines)}],
-            # large : la réflexion des modèles « thinking » compte dans la limite ; un
-            # résumé coupé écraserait la fin du profil → refusé (whole) et réessayé plus tard
+              "content": SUMMARIZE_PROMPT.format(profile=profile or "(empty — first memories)",
+                                                 exchanges=lines)}],
             max_tokens=4000, whole=True,
         )
         if new_profile:
+            if fixed:
+                new_profile = f"# MEMORY PROFILE\n\n{fixed}\n\n{_split_fixed(new_profile)[1]}"
             save_profile(new_profile)
             log.info("Profil mémoire mis à jour (%d échanges fusionnés)", len(exchanges))
     except Exception:

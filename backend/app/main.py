@@ -24,7 +24,7 @@ from pathlib import Path
 
 from fastapi import (FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket,
                      WebSocketDisconnect)
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -71,6 +71,9 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Amadeus", docs_url=None, redoc_url=None, lifespan=lifespan)
+if CONFIG.DISCORD:
+    from . import discord_api
+    app.include_router(discord_api.router)
 
 
 @dataclass
@@ -184,6 +187,13 @@ async def chat(body: dict):
     session_id = body.get("session_id") or str(uuid.uuid4())
     if not message:
         raise HTTPException(400, "message vide")
+    if (body.get("mode") == "discord") != CONFIG.DISCORD:
+        raise HTTPException(400, "mauvais mode de conversation")
+    said = message
+    if CONFIG.DISCORD:
+        speaker = (body.get("speaker") or "").strip()[:60]
+        if speaker:
+            said = f"{speaker}: {message}"
     voice_hint = voice.clean_hint(body.get("voice"))
     filler = body.get("filler") if body.get("filler") in tts.REACTIONS else ""
     replaces = body.get("replaces") if isinstance(body.get("replaces"), str) else ""
@@ -208,18 +218,22 @@ async def chat(body: dict):
             timing["memory_ms"] = ms()
             # le cerveau principal tient le personnage seul ; GPT-OSS reçoit un renfort de style
             persona = SYSTEM_PROMPT + (STYLE_BOOST if llm.current_brain() in llm.STYLE_BOOSTED else "")
+            length = "2-3 lines"
+            prompt = message
+            if CONFIG.DISCORD:
+                persona, length, prompt = discord_api.voice_prompt(persona, said, body)
             # du plus stable au plus variable : l'API réutilise le début commun des requêtes
             messages = [{"role": "system",
                          "content": stable_system(persona, memory.profile_block(profile))}]
             messages += history
             messages.append({"role": "user", "content": with_turn_context(
-                message, memory.retrieved_block(hits), voice_hint, filler, tools.now_note())})
+                prompt, memory.retrieved_block(hits), voice_hint, filler, tools.now_note())})
             if llm.current_brain() in llm.STYLE_BOOSTED and _user_language(message) != "Japanese":
                 # GPT-OSS oublie la langue des sous-titres au milieu d'un long contexte :
                 # un rappel en toute fin, juste avant sa réponse
                 lang = _user_language(message)
                 messages.append({"role": "system", "content":
-                    f"Reminder: reply as Kurisu, 2-3 lines, each `[emotion]<feminine casual Japanese> ||| "
+                    f"Reminder: reply as Kurisu, {length}, each `[emotion]<feminine casual Japanese> ||| "
                     f"<same sentence in {lang}>`. The subtitle after ||| MUST be in {lang}."})
 
             parser = LineParser(user_writes_japanese=bool(_KANA_RE.search(message)),
@@ -270,13 +284,13 @@ async def chat(body: dict):
 
             emotion = parser.first_emotion or "neutral"
             reply = parser.reply or parser.say_ja
-            _remember_turn(session_id, message, parser.formatted() or parser.raw.strip())
+            _remember_turn(session_id, said, parser.formatted() or parser.raw.strip())
             timing["llm_total_ms"] = ms()
             log.info("tour: %s", json.dumps({**timing, **usage}, ensure_ascii=False))
             yield _sse("done", {"reply": reply, "emotion": emotion, "timing": {**timing, **usage}})
 
             # Mémoire en arrière-plan (ne bloque pas la réponse)
-            threading.Thread(target=memory.store_exchange, args=(message, reply), daemon=True).start()
+            threading.Thread(target=memory.store_exchange, args=(said, reply), daemon=True).start()
         except Exception as e:
             log.exception("Erreur /api/chat")
             yield _sse("error", {"message": str(e)})
@@ -417,13 +431,18 @@ async def api_tts(body: dict, request: Request):
 
 
 @app.post("/api/stt")
-async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), learn: bool = Form(True)):
+async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), learn: bool = Form(True),
+                  language: str = Form(""), names: str = Form("")):
     """Phrase complète (maintenir pour parler, ou secours si le WebSocket est coupé)."""
     data = await audio.read()
     if not data:
         raise HTTPException(400, "audio vide")
     try:
         pcm = await run_in_threadpool(stt.decode, data)
+        if CONFIG.DISCORD:
+            # Les voix du salon ne constituent pas une référence vocale individuelle.
+            return await run_in_threadpool(stt.transcribe_pcm, pcm, vad=True,
+                                           language=language or "auto", names=names[:300])
         mood = (asyncio.ensure_future(run_in_threadpool(emotion.classify, pcm))
                 if emotion.enabled() else None)
         # déjà découpé par le VAD du navigateur : inutile de le repasser dans celui de Whisper
@@ -439,16 +458,10 @@ async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), le
         raise HTTPException(502, "STT indisponible")
 
 
-def _local_origin(origin: str | None) -> bool:
-    """Un WebSocket échappe à la règle de même origine : sans ce contrôle, n'importe quel
-    site ouvert dans le navigateur pourrait se connecter à ce serveur local."""
-    return origin in {f"http://127.0.0.1:{CONFIG.PORT}", f"http://localhost:{CONFIG.PORT}"}
-
-
 @app.websocket("/api/listen")
 async def api_listen(ws: WebSocket, session: str = ""):
     """Micro en direct : voir app/live.py."""
-    if not _local_origin(ws.headers.get("origin")):
+    if not CONFIG.local_origin(ws.headers.get("origin")):
         await ws.close(code=1008)
         return
     await ws.accept()
@@ -548,6 +561,7 @@ async def api_health():
         run_in_threadpool(memory.stats),
     )
     return {
+        "mode": CONFIG.MODE,
         "llm": {"configured": is_configured(), "model": llm.current_model(), "brain": llm.current_brain()},
         "tts": {"gpt_sovits": gs_ok, "ref_audio_ok": Path(CONFIG.TTS_REF_AUDIO).exists()},
         "stt": {"model": CONFIG.STT_MODEL, "ready": _warm["stt"]},
@@ -706,6 +720,8 @@ async def api_sprites_delete():
 
 @app.get("/")
 async def index():
+    if CONFIG.DISCORD:
+        return RedirectResponse("/admin")
     return FileResponse(CONFIG.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 

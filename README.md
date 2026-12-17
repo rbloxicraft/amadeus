@@ -27,6 +27,23 @@ brain): everything is streamed, and the voice starts with the very first written
 
 ---
 
+## Launch after installation
+
+| Action | Double-click in the project folder |
+|---|---|
+| Personal conversation | **Navigateur.bat** opens http://127.0.0.1:8642 |
+| Voice channel and admin panel | **Discord.bat** opens http://127.0.0.1:8643/admin |
+| Close both modes, voice server and dedicated windows | **Tout_fermer.bat** or **Tout fermer** in the Amadeus window |
+
+Both modes share the launcher, code and voice engine. Each has its own memory,
+history and model selection. Browser data lives in `data\` and Discord data in
+`data\discord\`. Each backend loads Whisper separately. Run one mode at a time
+if GPU memory is limited.
+
+> Optional [Discord mode](DISCORD.md) requires Node.js and automates a user account.
+> Discord prohibits this and may ban the account. Get participants' consent before
+> transcribing a voice channel.
+
 ## Requirements
 
 | | Minimum | Recommended |
@@ -34,7 +51,7 @@ brain): everything is streamed, and the voice starts with the very first written
 | System | Windows 10 or 11 (64-bit) | |
 | Graphics card | — (fallback voice without a GPU) | **NVIDIA**, 6 GB of video memory or more |
 | Disk space | 5 GB | 15 GB (with the real voice) |
-| Browser | Chrome, Edge or Firefox (Zen works too) | |
+| Browser | Edge or Chrome (dedicated window) | |
 | API key | An **AI API key** (see below) | |
 
 The installer takes care of **Python 3.12** and **Git** if they are missing (through
@@ -50,7 +67,7 @@ voice: Kurisu then speaks with a fallback synthetic voice.
    ```
    Avoid synced folders (OneDrive): the installation takes several GB.
 2. **Get an AI API key** (see [The API key](#the-api-key) just below).
-3. **Double-click `install.bat`**. It:
+3. **Double-click `scripts\install.bat`**. It:
    - checks the machine (Python 3.12, Git, NVIDIA card, disk space);
    - installs the backend (brain, ears, memory);
    - installs the GPT-SoVITS voice engine, with PyTorch for the graphics card;
@@ -58,25 +75,25 @@ voice: Kurisu then speaks with a fallback synthetic voice.
    - asks for your API key and saves it.
 
    Allow **20 to 40 minutes** the first time, depending on your connection (about 5 GB to
-   download). If a step fails, fix the problem and run `install.bat` again: steps already
+   download). If a step fails, fix the problem and run `scripts\install.bat` again: steps already
    done are skipped. Everything is logged in `data\install.log`.
 
    The installer speaks French; its questions are short (choose 1, 2 or 3, paste your key).
-4. **Double-click `start_amadeus.bat`**. It starts the voice and the backend, waits until
-   they respond, then opens http://127.0.0.1:8642 in your browser. On the very first
+4. **Double-click `Navigateur.bat`**. It starts the voice and the backend, waits until
+   they respond, then opens http://127.0.0.1:8642 in a dedicated window. On the very first
    launch, Whisper and the memory still download their models (~2 GB).
 5. Click **Se connecter** (the browser requires a click before playing sound), allow the
    microphone, and talk to her.
 
-To stop everything: **`stop_amadeus.bat`**.
+Click **Tout fermer** in the Amadeus window to stop both modes.
 
-> Without an NVIDIA card, or for a light installation: `install.bat -NoVoice`.
+> Without an NVIDIA card, or for a light installation: `scripts\install.bat -NoVoice`.
 
 ## The API key
 
 Kurisu thinks through an **AI API compatible with the OpenAI format**. Your key stays **on
 your machine**, in `backend\.env`. That file is excluded from Git: it never goes to GitHub.
-Don't share it. To change a key, run `install.bat` again, or edit `backend\.env` with
+Don't share it. To change a key, run `scripts\install.bat` again, or edit `backend\.env` with
 Notepad and restart Amadeus.
 
 **Recommendations** (the installer offers both):
@@ -160,10 +177,10 @@ The interface is in French. Main elements:
 
 | Problem | Solution |
 |---|---|
-| `install.bat` fails | The message names the step; details are in `data\install.log`. Fix it and run it again: completed steps are skipped |
-| "Kurisu ne peut pas répondre" | Missing or rejected key: run `install.bat` again, or check `backend\.env` |
-| "Voix de secours active" | GPT-SoVITS is off or missing: run `start_amadeus.bat` again (or install the voice with `install.bat`) |
-| A service won't start | `start_amadeus.bat` says which one; its window (Amadeus-Voix, minimized, or Amadeus-Backend) shows the error. Run `stop_amadeus.bat`, then start again |
+| `scripts\install.bat` fails | The message names the step; details are in `data\install.log`. Fix it and run it again: completed steps are skipped |
+| "Kurisu ne peut pas répondre" | Missing or rejected key: run `scripts\install.bat` again, or check `backend\.env` |
+| "Voix de secours active" | GPT-SoVITS is off or missing: run `Navigateur.bat` again (or install the voice with `scripts\install.bat`) |
+| A service won't start | Check `data\backend.log`, `data\voice.log` or `data\discord\backend.log`. Click **Tout fermer** and restart |
 | The microphone doesn't work | Allow the microphone for `127.0.0.1` in your browser (icon left of the address bar) |
 | The voice cuts out | Every audio gap and interruption is logged in `data\voice_diag.log` |
 | Slow answers | Try the fast brain (Réglages → Cerveau). Each voice turn's timings and API cache hit rate are logged as `latence` in `data\voice_diag.log` |
@@ -173,10 +190,11 @@ The interface is in French. Main elements:
 
 ```
 amadeus/
-├── install.bat            Installation (double-click)
-├── start_amadeus.bat      Starts the voice + backend, opens the interface
-├── stop_amadeus.bat       Stops everything
-├── scripts/               Logic of the three .bat files (PowerShell)
+├── Navigateur.bat         Personal conversation
+├── Discord.bat            Voice channel and admin panel
+├── Tout_fermer.bat        Same action as the stop button
+├── scripts/install.bat    Install or repair Amadeus
+├── discord-bot/           Optional Discord client (Node.js)
 ├── backend/               FastAPI: brain (llm, persona), memory, Whisper, voice
 │   ├── app/
 │   ├── tools/             transcribe_refs.py (voice preparation)

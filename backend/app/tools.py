@@ -55,7 +55,13 @@ _WMO = {0: "ciel dégagé", 1: "plutôt dégagé", 2: "partiellement nuageux", 3
 
 
 async def get_weather(city: str = "", days: int = 1) -> dict:
-    city = (city or CONFIG.WEATHER_CITY or "").strip()
+    if not city:
+        if CONFIG.DISCORD:
+            from . import discord_cfg
+            city = discord_cfg.load()["weather_city"]
+        else:
+            city = CONFIG.WEATHER_CITY
+    city = city.strip()
     if not city:
         return {"error": "unknown city: ask the person, in character and in their language, "
                          "which city they mean"}

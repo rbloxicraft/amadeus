@@ -9,13 +9,16 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import CONFIG
+from .config import CONFIG, ROOT_DIR
 
 log = logging.getLogger("amadeus.stt")
 
 _model = None
 # Indice de vocabulaire : sans lui, Whisper entend « Curissu » au lieu de « Kurisu »
-_VOCAB = "Kurisu, Amadeus, Christina, Okabe, Mayuri, Daru, Suzuha, Steins;Gate."
+_VOCAB = "Makise, Kurisu, Amadeus, Christina, Okabe, Mayuri, Daru, Suzuha, Steins;Gate."
+_DISCORD_FR = ("Discussion entre amis sur Discord, en français familier, avec des anglicismes "
+               "(stream, build, gaming, GG, live). On parle à Amadeus : Makise Kurisu, Kurisu, "
+               "Makise, Christina, Okabe.")
 _FILLER_PROMPTS = {
     "fr": " Euh… bah, je sais pas… hmm, attends, ah ouais ?",
     "en": " Um… well, I don't know… hmm, wait, oh yeah?",
@@ -37,7 +40,7 @@ def _add_cuda_dll_dirs() -> None:
     import ctypes
 
     candidates = list(Path(sys.prefix).glob("Lib/site-packages/nvidia/*/bin"))
-    torch_lib = (CONFIG.DATA_DIR.parent / "tts-server" / "GPT-SoVITS" / "venv"
+    torch_lib = (ROOT_DIR / "tts-server" / "GPT-SoVITS" / "venv"
                  / "Lib" / "site-packages" / "torch" / "lib")
     if torch_lib.exists():
         candidates.append(torch_lib)
@@ -90,18 +93,27 @@ def _cpu_fallback():
         return _model
 
 
-def _prompt(language: str | None) -> str:
+def _prompt(language: str | None, names: str) -> str:
     """Whisper imite le style de son amorce : avec des hésitations, il garde les « euh »."""
+    if CONFIG.DISCORD:
+        prompt = _DISCORD_FR if language == "fr" else _VOCAB
+        if names.strip():
+            prompt += (" Dans le vocal : " if language == "fr" else " Names: ") + names.strip() + "."
+        return prompt
     return _VOCAB + _FILLER_PROMPTS.get(language or "", "")
 
 
-def _transcribe(model, audio, *, vad: bool, partial: bool) -> dict:
+def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None, names: str) -> dict:
     global _last_language
-    forced = None if CONFIG.STT_LANGUAGE in ("", "auto") else CONFIG.STT_LANGUAGE
+    language = language or CONFIG.STT_LANGUAGE
+    forced = None if language in ("", "auto") else language
     known = forced or _last_language
     # provisoire : la langue de la dernière phrase évite une détection à chaque passage
     lang = forced or (known if partial else None)
     options = {"temperature": 0.0, "without_timestamps": True} if partial else {}
+    if CONFIG.DISCORD:
+        # Un seul passage, même sur un fond de musique, pour ne pas bloquer le salon.
+        options.update(temperature=0.0, without_timestamps=True, max_new_tokens=160)
     with _infer_lock:
         segments, info = model.transcribe(
             audio,
@@ -109,7 +121,7 @@ def _transcribe(model, audio, *, vad: bool, partial: bool) -> dict:
             vad_filter=vad,
             beam_size=1,
             condition_on_previous_text=False,
-            initial_prompt=_prompt(known),
+            initial_prompt=_prompt(known, names),
             **options,
         )
         # `segments` est un générateur : l'inférence se fait ici, sous le verrou
@@ -138,15 +150,6 @@ def _unloop(text: str) -> str:
     return text
 
 
-def _run(audio, *, vad: bool, partial: bool) -> dict:
-    model = get_model()
-    try:
-        return _transcribe(model, audio, vad=vad, partial=partial)
-    except RuntimeError:
-        # DLL CUDA manquante & co : le GPU a chargé mais échoue à l'usage
-        return _transcribe(_cpu_fallback(), audio, vad=vad, partial=partial)
-
-
 def warmup() -> None:
     get_model()
 
@@ -165,11 +168,18 @@ def decode(audio_bytes: bytes) -> np.ndarray:
     return decode_audio(io.BytesIO(audio_bytes), sampling_rate=16000)
 
 
-def transcribe_pcm(audio: np.ndarray, *, partial: bool = False, vad: bool = False) -> dict:
+def transcribe_pcm(audio: np.ndarray, *, partial: bool = False, vad: bool = False,
+                   language: str | None = None, names: str = "") -> dict:
     """→ {text, language}. `vad=False` : l'audio a déjà été découpé par le navigateur."""
-    return _run(audio, vad=vad, partial=partial)
+    args = dict(vad=vad, partial=partial, language=language, names=names)
+    model = get_model()
+    try:
+        return _transcribe(model, audio, **args)
+    except RuntimeError:
+        # DLL CUDA manquante & co : le GPU a chargé mais échoue à l'usage
+        return _transcribe(_cpu_fallback(), audio, **args)
 
 
 def transcribe(audio_bytes: bytes, *, vad: bool = True) -> dict:
     """→ {text, language}. Accepte wav/webm/mp3 (décodage via PyAV)."""
-    return _run(decode(audio_bytes), vad=vad, partial=False)
+    return transcribe_pcm(decode(audio_bytes), vad=vad)

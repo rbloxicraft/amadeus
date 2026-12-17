@@ -28,6 +28,23 @@ rapide) : tout est en flux continu, la voix démarre dès la première phrase é
 
 ---
 
+## Démarrer après installation
+
+| Action | Double-clic à la racine du projet |
+|---|---|
+| Conversation personnelle | **Navigateur.bat** ouvre http://127.0.0.1:8642 |
+| Salon vocal et administration | **Discord.bat** ouvre http://127.0.0.1:8643/admin |
+| Fermer les deux modes, la voix et les fenêtres dédiées | **Tout_fermer.bat** ou bouton **Tout fermer** du panneau Amadeus |
+
+Le panneau, le code et le moteur de voix sont communs. Chaque mode garde son propre
+profil mémoire, son historique et son choix de cerveau. Le mode navigateur utilise
+`data\`, le mode Discord `data\discord\`. Chaque serveur charge Whisper séparément.
+Avec peu de mémoire vidéo, lance un seul mode à la fois.
+
+> Le [mode Discord](DISCORD.md) est facultatif. Il demande Node.js et utilise un
+> compte utilisateur automatisé, ce que Discord interdit. Le compte risque un
+> bannissement. Obtiens l'accord des participants avant toute transcription.
+
 ## Ce qu'il te faut
 
 | | Minimum | Conseillé |
@@ -35,7 +52,7 @@ rapide) : tout est en flux continu, la voix démarre dès la première phrase é
 | Système | Windows 10 ou 11 (64 bits) | |
 | Carte graphique | — (voix de secours sans GPU) | **NVIDIA**, 6 Go de mémoire vidéo ou plus |
 | Espace disque | 5 Go | 15 Go (avec la vraie voix) |
-| Navigateur | Chrome, Edge ou Firefox (Zen marche aussi) | |
+| Navigateur | Edge ou Chrome (fenêtre dédiée) | |
 | Clé | Une **clé d'API d'IA** (voir plus bas) | |
 
 L'installateur s'occupe de **Python 3.12** et de **Git** s'ils manquent (via `winget`, avec
@@ -51,7 +68,7 @@ avec une voix de synthèse de secours.
    ```
    Évite les dossiers synchronisés (OneDrive) : l'installation pèse plusieurs Go.
 2. **Prépare une clé d'API d'IA** (voir [La clé d'API](#la-clé-dapi) juste en dessous).
-3. **Double-clique `install.bat`**. Il :
+3. **Double-clique `scripts\install.bat`**. Il :
    - vérifie la machine (Python 3.12, Git, carte NVIDIA, espace disque) ;
    - installe le backend (cerveau, oreilles, mémoire) ;
    - installe le moteur de voix GPT-SoVITS, avec PyTorch pour carte graphique ;
@@ -59,24 +76,24 @@ avec une voix de synthèse de secours.
    - te demande ta clé d'API et l'enregistre.
 
    Compte **20 à 40 minutes** la première fois, selon ta connexion (environ 5 Go à
-   télécharger). Si une étape échoue, corrige le problème et relance `install.bat` : les
+   télécharger). Si une étape échoue, corrige le problème et relance `scripts\install.bat` : les
    étapes déjà faites sont sautées. Le détail de tout ce qui se passe est dans
    `data\install.log`.
-4. **Double-clique `start_amadeus.bat`**. Il démarre la voix et le backend, attend qu'ils
-   répondent, puis ouvre http://127.0.0.1:8642 dans ton navigateur. Au tout premier
+4. **Double-clique `Navigateur.bat`**. Il démarre la voix et le backend, attend qu'ils
+   répondent, puis ouvre http://127.0.0.1:8642 dans une fenêtre dédiée. Au tout premier
    lancement, Whisper et la mémoire téléchargent encore leurs modèles (~2 Go).
 5. Clique **Se connecter** (le navigateur exige un clic avant de jouer du son), autorise
    le micro, et parle-lui.
 
-Pour tout arrêter : **`stop_amadeus.bat`**.
+Clique sur **Tout fermer** dans le panneau Amadeus pour arrêter les deux modes.
 
-> Sans carte NVIDIA, ou pour une installation légère : `install.bat -NoVoice`.
+> Sans carte NVIDIA, ou pour une installation légère : `scripts\install.bat -NoVoice`.
 
 ## La clé d'API
 
 Kurisu réfléchit grâce à une **API d'IA compatible avec le format OpenAI**. Ta clé reste
 **sur ta machine**, dans `backend\.env`. Ce fichier est exclu de Git : il ne part jamais
-sur GitHub. Ne le partage pas. Pour changer de clé, relance `install.bat`, ou modifie
+sur GitHub. Ne le partage pas. Pour changer de clé, relance `scripts\install.bat`, ou modifie
 `backend\.env` avec le Bloc-notes puis relance Amadeus.
 
 **Recommandations** (l'installateur te propose les deux) :
@@ -160,10 +177,10 @@ Aucun modèle de personnage n'est fourni : ils ont chacun leur propre licence.
 
 | Problème | Solution |
 |---|---|
-| `install.bat` échoue | Le message dit quelle étape ; le détail est dans `data\install.log`. Corrige puis relance : les étapes faites sont sautées |
-| « Kurisu ne peut pas répondre » | Clé manquante ou refusée : relance `install.bat`, ou vérifie `backend\.env` |
-| « Voix de secours active » | GPT-SoVITS éteint ou absent : relance `start_amadeus.bat` (ou installe la voix avec `install.bat`) |
-| Un service ne démarre pas | `start_amadeus.bat` indique lequel ; sa fenêtre (Amadeus-Voix, réduite, ou Amadeus-Backend) montre l'erreur. `stop_amadeus.bat`, puis relance |
+| `scripts\install.bat` échoue | Le message dit quelle étape ; le détail est dans `data\install.log`. Corrige puis relance : les étapes faites sont sautées |
+| « Kurisu ne peut pas répondre » | Clé manquante ou refusée : relance `scripts\install.bat`, ou vérifie `backend\.env` |
+| « Voix de secours active » | GPT-SoVITS éteint ou absent : relance `Navigateur.bat` (ou installe la voix avec `scripts\install.bat`) |
+| Un service ne démarre pas | Consulte `data\backend.log`, `data\voice.log` ou `data\discord\backend.log`. Clique sur **Tout fermer** puis relance |
 | Le micro ne marche pas | Autorise le micro pour `127.0.0.1` dans ton navigateur (icône à gauche de l'adresse) |
 | Voix qui coupe | Chaque trou de son et chaque interruption sont notés dans `data\voice_diag.log` |
 | Réponses lentes | Essaie le cerveau rapide (Réglages → Cerveau). Les temps de chaque tour vocal et le taux de cache de l'API sont notés (`latence`) dans `data\voice_diag.log` |
@@ -173,10 +190,11 @@ Aucun modèle de personnage n'est fourni : ils ont chacun leur propre licence.
 
 ```
 amadeus/
-├── install.bat            Installation (double-clic)
-├── start_amadeus.bat      Démarre la voix + le backend, ouvre l'interface
-├── stop_amadeus.bat       Arrête tout
-├── scripts/               Logique des trois .bat (PowerShell)
+├── Navigateur.bat         Conversation personnelle
+├── Discord.bat            Salon et administration
+├── Tout_fermer.bat        Même arrêt que le bouton du panneau
+├── scripts/install.bat    Installation ou réparation
+├── discord-bot/           Client Discord facultatif (Node.js)
 ├── backend/               FastAPI : cerveau (llm, persona), mémoire, Whisper, voix
 │   ├── app/
 │   ├── tools/             transcribe_refs.py (préparation de la voix)
