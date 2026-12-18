@@ -31,9 +31,18 @@ DEFAULTS = {
     "end_silence_s": 0.5,          # silence qui marque la fin d'une phrase (plus court = répond plus vite)
     "context_lines": 12,           # ce qui s'est dit récemment, transmis avec chaque question
     "interruptible": True,         # l'appeler pendant qu'elle parle la coupe
-    # modération : insultes envers elle → déconnexion du vocal, puis mute (le compte doit
-    # avoir les permissions « Déplacer » et « Rendre muet » sur le serveur)
+    # Les installations existantes conservent leurs deux paliers.
     "moderation": True,
+    "moderate_insults": True,
+    "ban_phonetic": True,
+    "ban_count": "phrase",
+    "strike_limit": 2,
+    "strike_window_s": 120,
+    "strike_action": "disconnect",
+    "strike_mute_s": 120,
+    "repeat_limit": 1,
+    "repeat_window_s": 1800,
+    "repeat_action": "mute",
     "mute_seconds": 120,
     "ban_words": [],               # mots interdits dans le vocal (même échelle que les insultes)
     # réponses
@@ -51,6 +60,24 @@ DEFAULTS = {
     "view_2d": False,
 }
 
+_ACTIONS = ("log", "disconnect", "mute")
+_CHOICES = {"strike_action": _ACTIONS, "repeat_action": (*_ACTIONS, "off"),
+            "ban_count": ("phrase", "occurrence")}
+_LIMITS = {"strike_limit": (1, 100), "repeat_limit": (1, 100),
+           "strike_window_s": (1, 86400), "repeat_window_s": (1, 86400),
+           "strike_mute_s": (10, 3600), "mute_seconds": (10, 3600)}
+
+
+def _rule(key, value):
+    if key in _CHOICES and value not in _CHOICES[key]:
+        raise ValueError(f"Choix invalide pour {key}")
+    if key in _LIMITS:
+        low, high = _LIMITS[key]
+        if isinstance(value, bool) or not str(value).isascii() or not str(value).isdigit() or not low <= int(value) <= high:
+            raise ValueError(f"{key} doit être un entier entre {low} et {high}")
+        return int(value)
+    return value
+
 
 def load() -> dict:
     with _lock:
@@ -58,7 +85,14 @@ def load() -> dict:
             data = json.loads(_FILE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-    return {**DEFAULTS, **{k: v for k, v in data.items() if k in DEFAULTS}}
+    cfg = DEFAULTS.copy()
+    for k, v in data.items():
+        if k in DEFAULTS:
+            try:
+                cfg[k] = _rule(k, v)
+            except ValueError:
+                continue
+    return cfg
 
 
 def save(changes: dict) -> dict:
@@ -67,6 +101,7 @@ def save(changes: dict) -> dict:
     for k, v in changes.items():
         if k not in DEFAULTS:
             continue
+        v = _rule(k, v)
         d = DEFAULTS[k]
         try:
             if isinstance(d, bool):
@@ -81,7 +116,7 @@ def save(changes: dict) -> dict:
                 v = [str(s).strip().lower() if k == "wake_words" else str(s).strip() for s in v if str(s).strip()]
             else:
                 v = str(v).strip()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         cur[k] = v
     with _lock:

@@ -47,6 +47,20 @@ class Modes(unittest.TestCase):
             "message": "test", "mode": "browser" if discord else "discord",
         }).status_code, 400)
         if discord:
+            rules_url = "/api/discord/settings"
+            original = client.get(rules_url).json()
+            self.assertEqual(original["strike_limit"], 2)
+            self.assertEqual(original["repeat_action"], "mute")
+            for bad in ({"strike_limit": 0}, {"repeat_limit": 1.5}, {"repeat_window_s": -1},
+                        {"strike_action": "ban"}, {"mute_seconds": 9}, {"ban_count": "unknown"}):
+                result = client.put(rules_url, json={"moderation": False, **bad})
+                self.assertEqual(result.status_code, 422)
+                self.assertEqual(client.get(rules_url).json(), original)
+            changes = {"strike_limit": 3, "strike_action": "log", "repeat_action": "off",
+                       "ban_phonetic": False, "ban_count": "occurrence", "moderate_insults": False}
+            result = client.put(rules_url, json=changes)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(client.get(rules_url).json(), {**original, **changes})
             client.put("/api/discord/settings", json={"ban_words": ["mot-test"], "max_lines": 1})
             with self.assertRaises(WebSocketDisconnect):
                 with client.websocket_connect("/ws/bot", headers={"origin": "https://example.org"}):
@@ -54,8 +68,13 @@ class Modes(unittest.TestCase):
             with client.websocket_connect("/ws/bot") as bot, client.websocket_connect(
                 "/ws/stage", headers={"origin": origin}
             ) as stage:
-                self.assertEqual(bot.receive_json()["settings"]["max_lines"], 1)
+                updated = bot.receive_json()["settings"]
+                self.assertEqual(updated["max_lines"], 1)
+                self.assertEqual(updated["strike_limit"], 3)
                 self.assertNotIn("ban_words", stage.receive_json()["settings"])
+                client.put(rules_url, json={"strike_limit": 4})
+                self.assertEqual(bot.receive_json()["settings"]["strike_limit"], 4)
+                self.assertNotIn("strike_limit", stage.receive_json()["settings"])
                 for i in range(215):
                     bot.send_json({"type": "log", "text": str(i)})
                 bot.send_json({"type": "subtitle", "fr": "test"})

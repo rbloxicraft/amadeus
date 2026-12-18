@@ -12,6 +12,7 @@
 //  à tes risques. Connexion au compte : une fois, à la main, dans la fenêtre Discord.
 // ============================================================
 import 'dotenv/config';
+import { norm, phonWords, soundsLike, detect, assess, ruleKey } from '../frontend/js/moderation.mjs';
 import { Client } from '@lng2004/discord.js-selfbot-v13';
 import puppeteer from 'puppeteer-core';
 import WebSocket from 'ws';
@@ -400,31 +401,6 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   pending.set(userId, p);
 }
 
-const norm = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ');
-/* forme « au son » d'un mot (français) : Whisper écrit les noms japonais comme il les
-   entend (« Makise » → « ma qui c'est », « Maquisez » ; « Kurisu » → « Kourissou »,
-   « Curry sous ») */
-function phon(w) {
-  let s = w.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');   // accents (NFD) et le reste retirés
-  if (s.length > 3) s = s.replace(/(est|ez|er|et|ait|ais|ai)$/, 'e');   // « mer » reste « mer »
-  s = s.replace(/([^s])s$/, '$1').replace(/x$/, '');
-  return s.replace(/ch(?=r)/g, 'k').replace(/qu/g, 'k').replace(/c(?=[eiy])/g, 's').replace(/c/g, 'k')
-    .replace(/ou/g, 'u').replace(/z/g, 's').replace(/y/g, 'i').replace(/h/g, '').replace(/(.)\1+/g, '$1')
-    .replace(/(.)[dt]$/, '$1').replace(/([^aeiou])e$/, '$1');   // d, t, e muets en fin de mot
-}
-/* mots entiers « au son », apostrophes collées (« c'est » = un mot, comme à l'oral) */
-function phonWords(text) {
-  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/['’]/g, '')
-    .split(/[^a-z0-9]+/).filter(Boolean).map(phon);
-}
-/* 1 à 3 mots consécutifs qui, à l'oreille, font exactement p */
-function soundsLike(words, p) {
-  for (let i = 0; i < words.length; i++) {
-    let acc = '';
-    for (let j = i; j < Math.min(words.length, i + 3); j++) { acc += words[j]; if (acc === p) return true; }
-  }
-  return false;
-}
 function calls(text) {
   const t = norm(text);
   const compact = t.replace(/ /g, '');
@@ -437,20 +413,6 @@ function calls(text) {
     return p.length >= 5 && soundsLike(words, p);
   });
 }
-/* mot interdit (réglage ban_words) dans la phrase ? → le mot, sinon null */
-function bannedWord(text) {
-  const t = ` ${norm(text)} `;
-  const words = phonWords(text);
-  for (const w of settings.ban_words || []) {
-    const n = norm(w).trim();
-    if (!n) continue;
-    if (t.includes(` ${n} `)) return w;
-    const p = phonWords(n).join('');
-    if (p.length >= 3 && soundsLike(words, p)) return w;
-  }
-  return null;
-}
-
 const busy = () => state.thinking || state.speaking || pumping || queue.length > 0;
 
 /* « Suite de conversation » : la personne à qui elle répond peut continuer sans la nommer,
@@ -473,9 +435,11 @@ function heard(userId, text, tStart, timing) {
 
   adminLog('heard', who, text + (answer ? '' : '  (sans réponse)'));
   if (settings.moderation && /^\d+$/.test(userId)) {
-    const ban = bannedWord(text);
-    if (ban) onInsult(userId, who, `mot interdit (${ban})`).catch(moderationFailed);
-    else if (named || followUp) checkInsult(userId, who, text);
+    const ban = detect(text, settings);
+    if (ban.count) {
+      const why = 'mot interdit (' + [...new Set(ban.matches)].join(', ') + ')';
+      recordOffense(userId, who, why, ban.count).catch(moderationFailed);
+    } else if (settings.moderate_insults && (named || followUp)) checkInsult(userId, who, text);
   }
   (answer ? log : logConsole)(`${who} : ${text}${answer ? '  → réponse' : ''}`);
   if (answer && busy()) {
@@ -500,14 +464,8 @@ function flushDeferred() {
 }
 
 // ------------------------------------------------------------ modération
-/* Infractions : insultes envers Amadeus (jugées par le cerveau, /api/moderate) et mots
-   interdits (réglage ban_words, dits par n'importe qui dans le vocal) :
-   - 2 en moins de 2 min → la personne est déconnectée du vocal ;
-   - revenue, elle recommence (dans les 30 min) → mute serveur (mute_seconds), levé tout seul.
-   Les mutes en cours sont notés dans data/discord/moderation.json : levés même après un redémarrage,
-   ou au retour de la personne si elle a quitté le vocal entre-temps. */
-const STRIKE_WINDOW = 120_000, STRIKE_MEMORY = 30 * 60_000;
-const strikes = new Map();   // userId → { times: [], kickedAt }
+let strikes = new Map();
+const pendingActions = new Set();
 let mutes = {};              // userId → fin du mute (ms)
 try { mutes = JSON.parse(readFileSync(MUTESFILE, 'utf8')); } catch { /* aucun mute en cours */ }
 const saveMutes = () => { try { writeFileSync(MUTESFILE, JSON.stringify(mutes)); } catch { /* facultatif */ } };
@@ -515,6 +473,7 @@ const saveMutes = () => { try { writeFileSync(MUTESFILE, JSON.stringify(mutes));
 /* chaque phrase adressée à Amadeus est jugée à part (même si elle n'y répond pas) */
 const toAmadeus = new Map();   // userId → ses dernières phrases adressées à Amadeus
 function checkInsult(userId, who, text) {
+  const rules = strikes;
   const before = toAmadeus.get(userId) || [];
   toAmadeus.set(userId, [...before, text].slice(-3));
   fetch(`${API}/api/moderate`, {
@@ -522,50 +481,55 @@ function checkInsult(userId, who, text) {
     body: JSON.stringify({ speaker: who, message: text, before }),
   })
     .then((r) => r.json())
-    .then((d) => (d.insult ? onInsult(userId, who, 'insulte envers Amadeus') : null))
+    .then((d) => (d.insult && rules === strikes ? recordOffense(userId, who, 'insulte envers Amadeus', 1) : null))
     .catch(moderationFailed);
 }
 function moderationFailed(e) { log('modération :', e.message); adminLog('error', null, `Modération impossible : ${e.message}`); }
 
-async function onInsult(userId, who, why) {
-  if (!settings.moderation) return;
-  const now = Date.now();
-  const s = strikes.get(userId) || { times: [], kickedAt: 0 };
-  if (s.kickedAt && now - s.kickedAt > STRIKE_MEMORY) s.kickedAt = 0;
-  s.times = s.times.filter((t) => now - t < STRIKE_WINDOW).concat(now);
-  strikes.set(userId, s);
+async function recordOffense(userId, who, why, count) {
   const vs = guild()?.voiceStates.cache.get(userId);
-  if (s.kickedAt) {
-    if (!vs?.channelId) return;
-    await vs.setMute(true, 'Amadeus : insultes répétées');
-    mutes[userId] = now + settings.mute_seconds * 1000;
-    saveMutes();
-    s.kickedAt = now; s.times = [];
-    log(`Modération : ${who} mute ${settings.mute_seconds} s (${why}, après une déconnexion)`);
-    adminLog('info', null, `${who} : mute ${settings.mute_seconds} s (${why}, récidive après déconnexion)`);
-  } else if (s.times.length >= 2) {
-    if (!vs?.channelId) return;
-    await vs.disconnect('Amadeus : insultes répétées');
-    s.kickedAt = now; s.times = [];
-    log(`Modération : ${who} déconnecté du vocal (2 infractions en moins de 2 min, dernière : ${why})`);
-    adminLog('info', null, `${who} : déconnecté du vocal (2 infractions en moins de 2 min, dernière : ${why})`);
-  } else {
-    adminLog('info', null, `${who} : ${why} (1re infraction ; une autre en moins de 2 min = déconnexion)`);
+  if (!settings.moderation || !inVoice() || !vs?.channelId || vs.channelId !== settings.voice_channel_id) return;
+  const key = settings.guild_id + '/' + userId;
+  if (pendingActions.has(key) || vs.serverMute) return;
+  const rules = strikes;
+  const { next, total, limit, action, repeat, duration } = assess(rules.get(userId), count, Date.now(), settings);
+  const reason = why + ' · ' + total + '/' + limit + (repeat ? ' · récidive' : '');
+  let result = 'Infraction';
+  pendingActions.add(key);
+  try {
+    if (action === 'mute') {
+      await vs.setMute(true, 'Amadeus — modération du vocal');
+      mutes[key] = Date.now() + duration * 1000;
+      saveMutes();
+      result = 'Micro coupé pour ' + duration + ' s';
+    } else if (action === 'disconnect') {
+      await vs.disconnect('Amadeus — modération du vocal');
+      result = 'Déconnexion du vocal';
+    } else if (action === 'log') {
+      result = 'Seuil atteint sans sanction';
+    }
+    rules.set(userId, next);
+    adminLog('moderation', who, result + ' · ' + reason);
+    if (action) log('Modération', who, result, reason);
+  } finally {
+    pendingActions.delete(key);
   }
 }
 
 /* lève les mutes arrivés à échéance (la personne doit être en vocal pour ça) */
 async function liftMutes() {
-  for (const [id, until] of Object.entries(mutes)) {
+  for (const [key, until] of Object.entries(mutes)) {
+    // Les anciens fichiers utilisent seulement le numéro du membre.
+    const [guildId, id] = key.includes('/') ? key.split('/') : [settings?.guild_id, key];
     if (Date.now() < until) continue;
-    const vs = guild()?.voiceStates.cache.get(id);
+    const vs = client.guilds.cache.get(guildId)?.voiceStates.cache.get(id);
     if (!vs?.channelId) continue;                    // pas en vocal : au retour
     try {
       if (vs.serverMute) await vs.setMute(false, 'Amadeus : fin du mute');
-      delete mutes[id];
+      delete mutes[key];
       saveMutes();
       log(`Modération : mute levé pour ${nameOf(id)}`);
-      adminLog('info', null, `${nameOf(id)} : mute levé`);
+      adminLog('moderation', nameOf(id), 'Micro réactivé');
     } catch (e) { log('modération (démute) :', e.message); }
   }
 }
@@ -795,6 +759,10 @@ async function pump() {
 
 function onSettings(s) {
   const before = settings;
+  if (before && ruleKey(before) !== ruleKey(s)) {
+    strikes = new Map();
+    toAmadeus.clear();
+  }
   settings = s;
   page?.evaluate((v) => { if (window.__amadeus) window.__amadeus.endSilence = v; }, s.end_silence_s).catch(() => {});
   if (before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id) && wantVoice) {

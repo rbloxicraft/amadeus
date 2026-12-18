@@ -39,10 +39,10 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
   le stream, faire taire ; « Dire quelque chose » (elle réagit comme si tu parlais en vocal).
 - **Aperçu** de la scène diffusée.
 - **En direct** : ce qu'elle entend (grisé quand elle ne répond pas) et ce qu'elle dit.
-- **Réglages** (appliqués immédiatement) :
+- **Réglages** (enregistrement automatique sauf pour les règles de modération) :
   - salon vocal, connexion automatique ;
   - quand elle répond : quand on l'appelle (mots : amadeus, kurisu…), seulement à toi, ou
-    à tout le monde ; « suite de conversation » (la personne à qui elle répond peut continuer à
+    à tout le monde ; « délai de relance » (la personne à qui elle répond peut continuer à
     lui parler sans la nommer, tant qu'elle reprend la parole dans ce délai après chaque
     réponse ; ce qu'elle dit pendant qu'Amadeus parle encore est traité juste après) ; l'interrompre en l'appelant ;
   - **surnoms et mots à reconnaître** : les pseudos des gens présents dans le vocal sont
@@ -55,18 +55,42 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
     vite, mais peut couper ceux qui hésitent), contexte retenu, volume, cerveau ;
   - stream : on/off, fond, sous-titres (+ phrase japonaise), compteur de divergence,
     vue 2D, taille de la scène (au prochain démarrage).
-- **Modération** (cochée par défaut) : deux sortes d'infractions. Les insultes envers
-  Amadeus (le cerveau juge chaque phrase qui lui est adressée ; taquineries et jurons entre
-  potes exclus) et les **ban words**, mots interdits que tu listes, dits par n'importe qui
-  dans le vocal (reconnus aussi mal écrits par Whisper : « connar », « nique ta mer » ;
-  Amadeus ne les dit jamais). 2 infractions
-  en moins de 2 min : déconnexion du vocal ; si la personne recommence après être revenue
-  (dans les 30 min), mute serveur (2 min par défaut), levé tout seul, même après un
-  redémarrage. Le compte Amadeus doit avoir les permissions « Déplacer des membres » et
-  « Rendre les membres muets », et un rôle au-dessus des personnes concernées.
+- **Modération** regroupe les mots interdits et les sanctions. Le filtre **Modération**
+  dans **En direct** permet de suivre le compteur et les actions pour chaque personne.
 - **Mémoire** du serveur : modifiable, effaçable. La section `## KURISU` du profil (son
   personnage) n'est jamais réécrite par le résumé automatique : elle ne change que si tu
   la modifies toi-même.
+
+## Régler les infractions
+
+Dans **Réglages → Modération**, saisis un mot ou une expression par ligne. Tu peux
+aussi les séparer par des virgules. Le filtre concerne tout le salon. Les variantes
+phonétiques aident avec les erreurs de transcription. Désactive-les si des mots
+proches déclenchent trop de faux positifs.
+
+- **Une fois par phrase** compte une seule infraction, même en cas de répétition.
+  **Chaque occurrence** compte chaque répétition. Une expression composée prend
+  le dessus sur les mots qu’elle contient.
+- **Insultes envers Amadeus** ajoute une infraction au même compteur si le modèle
+  détecte une insulte qui lui est adressée et qu’aucun mot interdit n’a déjà compté.
+- **Premier seuil** utilise une fenêtre glissante par personne. Par défaut, deux
+  infractions en moins de 120 secondes déconnectent la personne du vocal.
+- **Récidive** s’applique après chaque action. Par défaut, une nouvelle infraction
+  dans les 30 minutes coupe le micro pendant 120 secondes. Sélectionne **Repartir
+  de zéro** pour réutiliser le premier seuil après chaque action.
+- Chaque seuil permet de choisir **Journal uniquement**, **Déconnecter du vocal**
+  ou **Couper le micro**. Une phrase déclenche au maximum une action. Pour observer
+  sans sanctionner, choisis le journal et désactive la récidive.
+
+Le **Test sans sanction** utilise les réglages en cours de saisie et son propre
+compteur. Il reste local et ne consulte pas l’IA. Clique sur **Appliquer les
+règles** pour activer tes modifications, ou sur **Annuler** pour les abandonner.
+
+Les compteurs repartent de zéro au changement de règles, de salon ou au
+redémarrage. Les coupures de micro en cours conservent leur échéance. Amadeus
+les lève au retour dans le vocal si la personne est absente. Pour intervenir,
+le compte a besoin des permissions Discord « Déplacer des membres » ou « Rendre
+les membres muets » selon l’action choisie, avec un rôle suffisant.
 
 ## Vérifier l’écoute
 

@@ -1,3 +1,4 @@
+import { assess, detect } from './moderation.mjs';
 /* Page de configuration d'Amadeus sur Discord : état, commandes, réglages (enregistrés à chaque
    changement), journal en direct, mémoire. Réservée à ce PC (127.0.0.1). */
 const $ = (s) => document.querySelector(s);
@@ -51,29 +52,41 @@ function render() {
     if (!el.name || !(el.name in settings)) continue;
     const v = settings[el.name];
     if (el.type === 'checkbox') el.checked = !!v;
-    else if (Array.isArray(v)) el.value = v.join(', ');
+    else if (Array.isArray(v)) el.value = v.join(el.name === 'ban_words' ? '\n' : ', ');
     else el.value = v;
   }
   form.elements.resolution.value = `${settings.stream_width}x${settings.stream_height}`;
   refreshPlaces();
+  showVolume();
+  if (!('strike_limit' in settings)) {
+    rules.disabled = true;
+    $('#rule-summary').textContent = 'Relance Amadeus pour utiliser les nouvelles règles.';
+  } else updateRules();
 }
 
 let saveTimer = 0;
-async function save(changes) {
+let saves = Promise.resolve();
+function save(changes) {
+  saves = saves.then(() => writeSettings(changes));
+  return saves;
+}
+async function writeSettings(changes) {
   try {
     settings = await api('/api/discord/settings', { method: 'PUT', body: JSON.stringify(changes) });
-    $('#saved').textContent = 'enregistré';
+    $('#saved').textContent = 'Enregistré';
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { $('#saved').textContent = ''; }, 1500);
-    refreshPlaces();
+    if ('guild_id' in changes || 'voice_channel_id' in changes || 'owner_id' in changes) refreshPlaces();
+    return true;
   } catch (e) {
-    toast('Réglage non enregistré : ' + e.message);
+    toast('Échec de l’enregistrement. ' + e.message);
+    return false;
   }
 }
 
 form.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.id === 'brain') return;
+  if (!el.name || rules.contains(el) || !el.reportValidity()) return;
   if (el.name === 'resolution') {
     const [w, h] = el.value.split('x').map(Number);
     return save({ stream_width: w, stream_height: h });
@@ -84,6 +97,138 @@ form.addEventListener('change', (e) => {
   save(changes);
 });
 form.addEventListener('submit', (e) => e.preventDefault());
+
+const rules = $('#moderation');
+const panels = [...document.querySelectorAll('#categories button')];
+const fields = [...rules.querySelectorAll('[name]')];
+const input = name => rules.querySelector('[name="' + name + '"]');
+function showPanel(id) {
+  for (const button of panels) {
+    const active = button.dataset.panel === id;
+    button.setAttribute('aria-current', String(active));
+    button.setAttribute('aria-controls', button.dataset.panel);
+    document.getElementById(button.dataset.panel).hidden = !active;
+  }
+}
+for (const button of panels) {
+  button.onclick = () => {
+    showPanel(button.dataset.panel);
+    sessionStorage.setItem('discord-panel', button.dataset.panel);
+  };
+}
+const remembered = sessionStorage.getItem('discord-panel');
+showPanel(panels.some(b => b.dataset.panel === remembered) ? remembered : 'salon');
+
+function showVolume() {
+  $('#volume').textContent = Math.round(form.elements.voice_volume.value * 100) + ' %';
+}
+form.elements.voice_volume.oninput = showVolume;
+
+let simulation = null;
+function resetTest() {
+  simulation = null;
+  $('#test-result').textContent = '';
+}
+function duration(seconds) {
+  return seconds % 3600 === 0 ? seconds / 3600 + ' h'
+    : seconds % 60 === 0 ? seconds / 60 + ' min' : seconds + ' s';
+}
+function actionLabel(action, seconds) {
+  if (action === 'mute') return 'micro coupé pendant ' + duration(seconds);
+  if (action === 'disconnect') return 'déconnexion du vocal';
+  return 'journal uniquement';
+}
+function draft() {
+  const values = {};
+  for (const el of fields) {
+    if (el.name === 'ban_words') {
+      values.ban_words = [...new Set(el.value.split(/[,\n]/).map(w => w.trim()).filter(Boolean))];
+    } else if (el.type === 'checkbox') values[el.name] = el.checked;
+    else if (el.type === 'number') values[el.name] = el.disabled ? settings[el.name] : el.valueAsNumber;
+    else values[el.name] = el.value;
+  }
+  return values;
+}
+function toggleField(name, visible) {
+  const el = input(name);
+  el.disabled = !visible;
+  el.closest('label').hidden = !visible;
+}
+function updateRules() {
+  resetTest();
+  const repeat = input('repeat_action').value !== 'off';
+  toggleField('strike_mute_s', input('strike_action').value === 'mute');
+  toggleField('repeat_limit', repeat);
+  toggleField('repeat_window_s', repeat);
+  toggleField('mute_seconds', input('repeat_action').value === 'mute');
+  const cfg = draft();
+  const n = cfg.ban_words.length;
+  $('#word-count').textContent = n + (n > 1 ? ' termes' : ' terme') + ' · Sépare les entrées par une virgule ou un retour à la ligne.';
+  const changed = fields.some(el => JSON.stringify(cfg[el.name]) !== JSON.stringify(settings[el.name]));
+  $('#rules-state').textContent = changed ? 'Modifications en attente' : '';
+  $('#rules-state').classList.toggle('dirty', changed);
+  $('#undo-rules').disabled = $('#apply-rules').disabled = !changed;
+  $('#categories [data-panel="moderation"]').classList.toggle('dirty', changed);
+  const summary = $('#rule-summary');
+  if (!cfg.moderation) {
+    summary.textContent = 'Modération désactivée. Amadeus continue d’éviter les mots de la liste dans ses réponses.';
+  } else if (fields.some(el => !el.validity.valid && !el.disabled)) {
+    summary.textContent = 'Vérifie les valeurs des seuils et des durées.';
+  } else if (!n && !cfg.moderate_insults) {
+    summary.textContent = 'Aucun déclencheur actif. Ajoute un mot ou active la détection des insultes.';
+  } else {
+    const strikes = count => count + (count > 1 ? ' infractions' : ' infraction');
+    summary.textContent = strikes(cfg.strike_limit) + ' en ' + duration(cfg.strike_window_s) +
+      ' → ' + actionLabel(cfg.strike_action, cfg.strike_mute_s) + '. ' +
+      (repeat ? 'Puis ' + strikes(cfg.repeat_limit) + ' dans les ' + duration(cfg.repeat_window_s) +
+        ' après chaque action → ' + actionLabel(cfg.repeat_action, cfg.mute_seconds) + '.'
+        : 'Le compteur repart de zéro après chaque action.');
+  }
+}
+function restoreRules() {
+  for (const el of fields) {
+    const value = settings[el.name];
+    if (el.type === 'checkbox') el.checked = value;
+    else el.value = Array.isArray(value) ? value.join('\n') : value;
+  }
+  updateRules();
+}
+rules.addEventListener('input', e => { if (e.target.name && settings) updateRules(); });
+$('#undo-rules').onclick = restoreRules;
+$('#apply-rules').onclick = async () => {
+  if (!fields.every(el => el.reportValidity())) return;
+  const changes = draft();
+  rules.disabled = true;
+  const ok = await save(changes);
+  rules.disabled = false;
+  if (ok) {
+    restoreRules();
+    $('#rules-state').textContent = 'Règles enregistrées';
+  }
+};
+$('#reset-test').onclick = () => {
+  resetTest();
+  $('#sample').value = '';
+  $('#sample').focus();
+};
+$('#sample').onkeydown = e => {
+  if (e.key === 'Enter') { e.preventDefault(); $('#simulate').click(); }
+};
+$('#simulate').onclick = () => {
+  if (!fields.every(el => el.reportValidity())) return;
+  const cfg = draft();
+  const text = $('#sample').value.trim();
+  const output = $('#test-result');
+  if (!text) return $('#sample').focus();
+  if (!cfg.moderation) { output.textContent = 'Modération désactivée.'; return; }
+  const { count, matches } = detect(text, cfg);
+  if (!count) { output.textContent = 'Aucun mot interdit détecté.'; return; }
+  const result = assess(simulation, count, Date.now(), cfg);
+  simulation = result.next;
+  output.textContent = matches.join(', ') + ' · ' + (result.repeat ? 'Récidive' : 'Premier seuil')
+    + ' ' + result.total + '/' + result.limit + ' · '
+    + (result.action ? actionLabel(result.action, result.duration) : 'aucune sanction');
+};
 
 /* cerveau du mode Discord */
 async function loadBrain() {
@@ -115,7 +260,21 @@ function renderStatus(s) {
   if (s.log_size < logSize) $('#log').replaceChildren();   // backend relancé : journal repris de zéro
   for (const entry of s.log) addLog(entry);
   logSize = s.log_size;
+  filterLog();
 }
+
+function filterLog() {
+  const box = $('#log');
+  const filter = $('#log-filter').value;
+  box.dataset.filter = filter;
+  const empty = $('#log-empty');
+  empty.textContent = filter === 'all' ? 'En attente de voix…' : 'Aucune entrée pour ce filtre.';
+  empty.hidden = box.scrollHeight > 0;
+}
+$('#log-filter').onchange = () => {
+  filterLog();
+  $('#log').scrollTop = $('#log').scrollHeight;
+};
 
 function addLog(e) {
   const li = document.createElement('li');
@@ -161,7 +320,7 @@ $('#btn-leave').onclick = () => command('leave');
 /* le stream suit le réglage : Amadeus le lance ou l'arrête d'elle-même (≤ 3 s) */
 $('#btn-stream').onclick = async () => {
   await save({ stream_enabled: !settings.stream_enabled });
-  render();
+  form.elements.stream_enabled.checked = settings.stream_enabled;
 };
 $('#btn-stop').onclick = () => command('stop');
 $('#say-form').onsubmit = (e) => {

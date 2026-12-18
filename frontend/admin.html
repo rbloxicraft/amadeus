@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet"
     href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" />
-  <link rel="stylesheet" href="/css/admin.css?v=1" />
+  <link rel="stylesheet" href="/css/admin.css?v=2" />
 </head>
 <body>
   <header class="top">
@@ -51,23 +51,38 @@
 
     <!-- ───────── Journal ───────── -->
     <section class="card" id="log-card">
-      <h2>En direct</h2>
+      <div class="section-title"><h2>En direct</h2>
+        <select id="log-filter" aria-label="Filtrer le journal">
+          <option value="all">Tout afficher</option><option value="replies">Avec réponse</option>
+          <option value="moderation">Modération</option><option value="error">Erreurs</option>
+        </select>
+      </div>
+      <p id="log-empty" class="note">En attente de voix…</p>
       <ol id="log"></ol>
     </section>
 
     <!-- ───────── Réglages ───────── -->
     <section class="card" id="settings-card">
-      <h2>Réglages <small id="saved"></small></h2>
+      <div class="section-title"><h2>Réglages</h2><small id="saved" role="status"></small></div>
+      <nav id="categories" aria-label="Rubriques des réglages">
+        <button data-panel="salon">Salon</button>
+        <button data-panel="reponses">Réponses</button>
+        <button data-panel="voix">Voix</button>
+        <button data-panel="moderation">Modération</button>
+        <button data-panel="stream">Stream</button>
+      </nav>
       <form id="settings" autocomplete="off">
-        <fieldset>
+        <fieldset id="salon">
           <legend>Salon vocal</legend>
           <label>Serveur <select name="guild_id" id="guild"></select></label>
           <label>Salon <select name="voice_channel_id" id="channel"></select></label>
+          <label>Moi (propriétaire) <select name="owner_id" id="owner"></select></label>
           <label class="check"><input type="checkbox" name="auto_join" /> Rejoindre automatiquement au démarrage</label>
         </fieldset>
 
-        <fieldset>
+        <fieldset id="reponses" hidden>
           <legend>Quand elle répond</legend>
+          <label>Cerveau <select id="brain"></select></label>
           <label>Mode
             <select name="reply_mode">
               <option value="name">Quand on l'appelle par son nom</option>
@@ -76,19 +91,73 @@
             </select>
           </label>
           <label>Mots qui l'appellent <input name="wake_words" placeholder="amadeus, kurisu" /></label>
-          <label>Suite de conversation (s) <small>après chacune de ses réponses, la même personne a ce temps pour continuer à lui parler sans la nommer</small> <input name="follow_seconds" type="number" min="0" max="120" /></label>
-          <label>Moi (propriétaire) <select name="owner_id" id="owner"></select></label>
+          <label>Ville par défaut pour la météo <input name="weather_city" placeholder="ex. Lyon" /></label>
+          <label>Phrases par réponse <input name="max_lines" type="number" min="1" max="4" /></label>
+          <label>Contexte retenu (répliques) <input name="context_lines" type="number" min="0" max="30" /></label>
+          <label>Délai de relance (s) <small>Temps pour continuer à lui parler sans répéter son nom.</small> <input name="follow_seconds" type="number" min="0" max="120" /></label>
           <label class="check"><input type="checkbox" name="interruptible" /> L'appeler pendant qu'elle parle la coupe</label>
         </fieldset>
 
-        <fieldset>
-          <legend>Modération</legend>
-          <label class="check"><input type="checkbox" name="moderation" /> Activée : 2 infractions en moins de 2 min = déconnexion du vocal ; si ça recommence après son retour = mute</label>
-          <label>Ban words (mots interdits) <small>pour tout le monde dans le vocal, même sans parler à Amadeus ; elle ne les dit jamais non plus. Les insultes envers elle comptent aussi.</small> <input name="ban_words" placeholder="mot1, mot2, expression interdite" /></label>
-          <label>Durée du mute (s) <input name="mute_seconds" type="number" min="10" max="3600" /></label>
+        <fieldset id="moderation" hidden>
+          <legend>Modération du vocal</legend>
+          <label class="check master"><input type="checkbox" name="moderation" /> Activer la modération</label>
+          <label class="stack">Mots et expressions interdits
+            <textarea name="ban_words" rows="3" placeholder="Un mot ou une expression par ligne"></textarea>
+            <small id="word-count">Sépare les termes par une virgule ou un retour à la ligne.</small>
+          </label>
+          <label>Compter
+            <select name="ban_count">
+              <option value="phrase">Une fois par phrase</option>
+              <option value="occurrence">Chaque occurrence</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" name="ban_phonetic" /> Inclure les variantes phonétiques</label>
+          <label class="check"><input type="checkbox" name="moderate_insults" /> Compter aussi les insultes envers Amadeus</label>
+          <p class="hint">Chaque personne a son compteur. Une insulte compte une fois si aucun mot interdit n’a déjà été retenu.</p>
+          <div class="ladder">
+            <section>
+              <h3>Premier seuil</h3>
+              <div class="rule-fields">
+                <label>Infractions<input required name="strike_limit" type="number" min="1" max="100" /></label>
+                <label>Sur (s)<input required name="strike_window_s" type="number" min="1" max="86400" /></label>
+                <label class="action-field">Action<select name="strike_action">
+                  <option value="log">Journal uniquement</option><option value="disconnect">Déconnecter du vocal</option><option value="mute">Couper le micro</option>
+                </select></label>
+                <label>Durée (s)<input required name="strike_mute_s" type="number" min="10" max="3600" /></label>
+              </div>
+            </section>
+            <section>
+              <h3>Récidive</h3>
+              <div class="rule-fields">
+                <label>Infractions<input required name="repeat_limit" type="number" min="1" max="100" /></label>
+                <label>Sous (s)<input required name="repeat_window_s" type="number" min="1" max="86400" /></label>
+                <label class="action-field">Action<select name="repeat_action">
+                  <option value="off">Repartir de zéro</option><option value="log">Journal uniquement</option>
+                  <option value="disconnect">Déconnecter du vocal</option><option value="mute">Couper le micro</option>
+                </select></label>
+                <label>Durée (s)<input required name="mute_seconds" type="number" min="10" max="3600" /></label>
+              </div>
+            </section>
+          </div>
+          <p id="rule-summary" aria-live="polite"></p>
+          <div class="simulator">
+            <h3>Test sans sanction</h3>
+            <p class="hint">Teste plusieurs phrases à la suite. Ce test local ignore les insultes jugées par l’IA.</p>
+            <div class="row"><input id="sample" placeholder="Phrase à tester" aria-label="Phrase à tester" maxlength="500" />
+              <button type="button" id="simulate">Tester</button>
+              <button type="button" id="reset-test">Effacer</button>
+            </div>
+            <p id="test-result" role="status"></p>
+          </div>
+          <p class="hint">Appliquer un changement remet les compteurs à zéro. Les micros déjà coupés restent sous minuterie.</p>
+          <div class="rule-buttons">
+            <button type="button" class="primary" id="apply-rules">Appliquer les règles</button>
+            <button type="button" id="undo-rules">Annuler</button>
+            <small id="rules-state" role="status"></small>
+          </div>
         </fieldset>
-        <fieldset>
-          <legend>Écoute et réponses</legend>
+        <fieldset id="voix" hidden>
+          <legend>Écoute et voix</legend>
           <label>Langue parlée
             <select name="stt_language">
               <option value="fr">Français</option>
@@ -96,18 +165,14 @@
               <option value="auto">Détection automatique</option>
             </select>
           </label>
-          <label>Ville pour la météo <small>quand on lui demande la météo sans dire où</small> <input name="weather_city" placeholder="ex. Lyon" /></label>
-          <label>Phrases par réponse <input name="max_lines" type="number" min="1" max="4" /></label>
-          <label>Surnoms et mots à reconnaître <small>les pseudos des présents sont ajoutés tout seuls ; « surnom = pseudo » pour qui on appelle autrement</small> <input name="stt_words" placeholder="Max = Maxime_42 (PS5), Valorant" /></label>
-          <label>Durée minimale d'une phrase (s) <input name="min_speech_s" type="number" min="0.2" max="3" step="0.1" /></label>
-          <label>Réactivité : silence de fin de phrase (s) <small>plus court = répond plus vite, mais peut couper ceux qui hésitent</small> <input name="end_silence_s" type="number" min="0.25" max="1.5" step="0.05" /></label>
-          <label>Contexte retenu (répliques) <input name="context_lines" type="number" min="0" max="30" /></label>
-          <label>Volume de sa voix <input name="voice_volume" type="range" min="0.2" max="2" step="0.05" /></label>
-          <label>Cerveau <select id="brain"></select></label>
+          <label>Vocabulaire et surnoms <small>Les pseudos sont déjà inclus. Ajoute les surnoms sous la forme « surnom = pseudo ».</small> <input name="stt_words" placeholder="Max = Maxime_42 (PS5), Valorant" /></label>
+          <label>Phrase minimale (s) <input name="min_speech_s" type="number" min="0.2" max="3" step="0.1" /></label>
+          <label>Silence de fin (s) <small>Un délai court accélère la réponse, mais peut couper les hésitations.</small> <input name="end_silence_s" type="number" min="0.25" max="1.5" step="0.05" /></label>
+          <label>Volume de sa voix <output id="volume"></output><input name="voice_volume" type="range" min="0.2" max="2" step="0.05" /></label>
         </fieldset>
 
-        <fieldset>
-          <legend>Stream (partage de la scène)</legend>
+        <fieldset id="stream" hidden>
+          <legend>Diffusion de la scène</legend>
           <label class="check"><input type="checkbox" name="stream_enabled" /> Diffuser l'avatar en rejoignant</label>
           <label>Fond
             <select name="background">
@@ -133,7 +198,7 @@
     <!-- ───────── Mémoire ───────── -->
     <section class="card" id="memory-card">
       <h2>Sa mémoire du serveur <small id="mem-count"></small></h2>
-      <p class="note">Séparée de ton Amadeus perso : ce qu'elle retient des gens du vocal.</p>
+      <p class="note">Souvenirs du vocal, séparés de ton profil personnel.</p>
       <textarea id="memory" spellcheck="false" placeholder="Rien pour l'instant."></textarea>
       <div class="actions">
         <button id="mem-save" class="primary">Enregistrer</button>
@@ -142,6 +207,6 @@
     </section>
   </main>
   <div id="toast" role="status"></div>
-  <script type="module" src="/js/admin.js?v=8"></script>
+  <script type="module" src="/js/admin.js?v=9"></script>
 </body>
 </html>

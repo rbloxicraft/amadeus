@@ -202,7 +202,10 @@ async def discord_settings(request: Request):
 @router.put("/api/discord/settings")
 async def discord_settings_put(body: dict, request: Request):
     _local_only(request)
-    cfg = await run_in_threadpool(discord_cfg.save, body)
+    try:
+        cfg = await run_in_threadpool(discord_cfg.save, body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     await _hub.send(_hub.bots, {"type": "settings", "settings": cfg})
     await _hub.send(_hub.stages, {"type": "settings", "settings": _stage_settings(cfg)})
     return cfg
