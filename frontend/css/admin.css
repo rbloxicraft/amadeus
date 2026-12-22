@@ -78,6 +78,15 @@ label > :is(input, select) { grid-area: 1 / 2 / 3; width: 100%; font-weight: 400
 label small, .hint, #volume { font-size: 13px; font-weight: 400; color: var(--dim); line-height: 1.45; }
 label small, #volume { grid-column: 1; }
 #volume { color: var(--amber); }
+.recognition { display: grid; gap: 9px; min-width: 0; padding-bottom: 15px; border-bottom: 1px solid var(--line); }
+#whisper-current { color: var(--green); }
+#vram { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--dim); }
+#vram-meter { flex: 1; min-width: 80px; height: 15px; }
+#whisper-note.failed { color: var(--red); }
+@media (max-width: 540px) {
+  .recognition .row { flex-direction: column; }
+  .recognition select { flex: auto; width: 100%; }
+}
 label.check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 label.check input { width: 18px; height: 18px; flex: none; accent-color: var(--amber); }
 input[type="range"] { accent-color: var(--amber); padding: 0; }

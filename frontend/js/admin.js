@@ -102,6 +102,69 @@ const rules = $('#moderation');
 const panels = [...document.querySelectorAll('#categories button')];
 const fields = [...rules.querySelectorAll('[name]')];
 const input = name => rules.querySelector('[name="' + name + '"]');
+const whisper = $('#whisper');
+const applyWhisper = $('#whisper-apply');
+const note = $('#whisper-note');
+let modelInfo, switching = false, reading = false, modelError = '';
+
+function describeModel() {
+  const item = modelInfo?.options.find(o => o.id === whisper.value);
+  const busyModel = switching || modelInfo?.switching;
+  const active = modelInfo?.model === whisper.value;
+  whisper.disabled = !!busyModel || !modelInfo;
+  applyWhisper.disabled = whisper.disabled || active || !item;
+  applyWhisper.textContent = busyModel ? 'Chargement…' : active ? 'Actif' : item?.cached ? 'Charger' : 'Télécharger et charger';
+  note.classList.toggle('failed', !!modelError);
+  note.textContent = modelError || (busyModel ? 'Changement en cours. Le premier téléchargement peut prendre plusieurs minutes.'
+    : !item?.cached && !active ? 'Téléchargement depuis Hugging Face au premier chargement. Le choix reste enregistré pour Discord.'
+    : 'Large V3 privilégie la précision, Turbo la rapidité. Small libère davantage de mémoire vidéo.');
+}
+
+async function refreshModel() {
+  if (reading || switching || $('#voix').hidden || document.hidden) return;
+  reading = true;
+  try {
+    const info = await api('/api/discord/whisper');
+    if (switching) return;
+    if (!modelInfo || modelInfo.model !== info.model || JSON.stringify(info.options) !== JSON.stringify(modelInfo.options)) {
+      fillSelect(whisper, info.options.map(o => [o.id, o.label + (o.cached ? '' : ' (à télécharger)')]), info.model);
+    }
+    modelInfo = info;
+    const device = info.device === 'cuda' ? 'GPU' : info.device === 'cpu' ? 'CPU' : 'initialisation';
+    $('#whisper-current').textContent = 'Whisper ' + info.model + ' · ' + device;
+    $('#vram').hidden = !info.vram;
+    if (info.vram) {
+      const { used, total } = info.vram;
+      const gib = n => (n / 1024).toFixed(1).replace('.', ',');
+      $('#vram-meter').max = total;
+      $('#vram-meter').high = total * 0.9;
+      $('#vram-meter').value = used;
+      $('#vram-label').textContent = 'VRAM libre · ' + gib(total - used) + ' sur ' + gib(total) + ' Gio (tout le PC)';
+    }
+    describeModel();
+  } catch {
+    $('#whisper-current').textContent = 'État de Whisper indisponible';
+  } finally { reading = false; }
+}
+
+whisper.onchange = () => { modelError = ''; describeModel(); };
+applyWhisper.onclick = async () => {
+  switching = true;
+  modelError = '';
+  describeModel();
+  try {
+    modelInfo = await api('/api/discord/whisper', { method: 'PUT', body: JSON.stringify({ model: whisper.value }) });
+    toast('Whisper ' + modelInfo.model + ' chargé.');
+    modelInfo = null;
+  } catch (e) { modelError = e.message; }
+  finally {
+    switching = false;
+    describeModel();
+    await refreshModel();
+  }
+};
+setInterval(refreshModel, 6000);
+
 function showPanel(id) {
   for (const button of panels) {
     const active = button.dataset.panel === id;
@@ -109,6 +172,7 @@ function showPanel(id) {
     button.setAttribute('aria-controls', button.dataset.panel);
     document.getElementById(button.dataset.panel).hidden = !active;
   }
+  if (id === 'voix') refreshModel();
 }
 for (const button of panels) {
   button.onclick = () => {
@@ -278,7 +342,7 @@ $('#log-filter').onchange = () => {
 
 function addLog(e) {
   const li = document.createElement('li');
-  li.className = e.kind + (e.text?.endsWith('(sans réponse)') ? ' muted' : '');
+  li.className = e.kind + (/\((sans réponse|en attente de la suite)\)$/.test(e.text) ? ' muted' : '');
   const time = document.createElement('span');
   time.className = 'time';
   time.textContent = new Date(e.t).toLocaleTimeString('fr-FR');

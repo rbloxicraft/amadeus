@@ -10,22 +10,24 @@ from pathlib import Path
 import numpy as np
 
 from .config import CONFIG, ROOT_DIR
+from . import whisper_choices
 
 log = logging.getLogger("amadeus.stt")
 
 _model = None
+_model_name = whisper_choices.selected()
+_precision = "float16"
+_switch_lock = threading.Lock()
+_switching = None
 # Indice de vocabulaire : sans lui, Whisper entend « Curissu » au lieu de « Kurisu »
 _VOCAB = "Makise, Kurisu, Amadeus, Christina, Okabe, Mayuri, Daru, Suzuha, Steins;Gate."
-_DISCORD_FR = ("Discussion entre amis sur Discord, en français familier, avec des anglicismes "
-               "(stream, build, gaming, GG, live). On parle à Amadeus : Makise Kurisu, Kurisu, "
-               "Makise, Christina, Okabe.")
 _FILLER_PROMPTS = {
     "fr": " Euh… bah, je sais pas… hmm, attends, ah ouais ?",
     "en": " Um… well, I don't know… hmm, wait, oh yeah?",
 }
 _model_device = None
 _last_language: str | None = None
-_load_lock = threading.Lock()
+_load_lock = threading.RLock()
 # Une inférence à la fois : une passe provisoire ne doit pas ralentir la passe finale
 _infer_lock = threading.Lock()
 _backup_lock = threading.Lock()
@@ -60,16 +62,16 @@ def _add_cuda_dll_dirs() -> None:
                     pass
 
 
-def _load(device: str, compute_type: str = "float16"):
+def _load(device: str, compute_type: str = "float16", source=None):
     from faster_whisper import WhisperModel
 
     if device == "cuda":
-        return WhisperModel(CONFIG.STT_MODEL, device="cuda", compute_type=compute_type)
-    return WhisperModel(CONFIG.STT_MODEL, device="cpu", compute_type="int8")
+        return WhisperModel(source or _model_name, device="cuda", compute_type=compute_type)
+    return WhisperModel(source or _model_name, device="cpu", compute_type="int8")
 
 
 def get_model():
-    global _model, _model_device
+    global _model, _model_device, _precision
     with _load_lock:
         if _model is not None:
             return _model
@@ -83,13 +85,54 @@ def get_model():
                     if "int8_float16" in ctranslate2.get_supported_compute_types("cuda"):
                         precision = "int8_float16"
                 _model, _model_device = _load("cuda", precision), "cuda"
-                log.info("Whisper %s chargé sur GPU (cuda/%s)", CONFIG.STT_MODEL, precision)
+                _precision = precision
+                log.info("Whisper %s chargé sur GPU (cuda/%s)", _model_name, precision)
                 return _model
             except Exception as e:
                 log.warning("Whisper GPU impossible (%s) → fallback CPU int8", e)
         _model, _model_device = _load("cpu"), "cpu"
-        log.info("Whisper %s chargé sur CPU (int8)", CONFIG.STT_MODEL)
+        log.info("Whisper %s chargé sur CPU (int8)", _model_name)
         return _model
+
+
+def model_status():
+    return {"model": _model_name, "device": _model_device, "switching": _switching}
+
+
+def switch_model(name):
+    """Télécharger avant la bascule. Ne jamais garder deux modèles en VRAM."""
+    global _model, _model_name, _switching
+    if not CONFIG.DISCORD or name not in whisper_choices.MODELS:
+        raise ValueError("Modèle de transcription inconnu")
+    if not _switch_lock.acquire(blocking=False):
+        raise BlockingIOError("Un changement est déjà en cours.")
+    try:
+        _switching = name
+        if name == _model_name and _model is not None:
+            return
+        source = whisper_choices.prepare(name)
+        if not _load_lock.acquire(timeout=6):
+            raise BlockingIOError("Transcription occupée. Réessaie après la phrase.")
+        try:
+            old = get_model()
+            replacement = None
+            old.model.unload_model()
+            try:
+                replacement = _load(_model_device, _precision, source)
+                whisper_choices.remember(name)
+            except Exception:
+                # Décharger le remplaçant avant de restaurer les poids précédents.
+                if replacement is not None:
+                    replacement.model.unload_model()
+                old.model.load_model()
+                raise
+            _model, _model_name = replacement, name
+            log.info("Whisper actif : %s (%s)", name, _model_device)
+        finally:
+            _load_lock.release()
+    finally:
+        _switching = None
+        _switch_lock.release()
 
 
 def _cpu_fallback():
@@ -105,11 +148,23 @@ def _cpu_fallback():
 def _prompt(language: str | None, names: str) -> str:
     """Whisper imite le style de son amorce : avec des hésitations, il garde les « euh »."""
     if CONFIG.DISCORD:
-        prompt = _DISCORD_FR if language == "fr" else _VOCAB
-        if names.strip():
-            prompt += (" Dans le vocal : " if language == "fr" else " Names: ") + names.strip() + "."
-        return prompt
+        # Une phrase d'exemple peut être recopiée sur un bruit ou un silence.
+        # Le client fournit déjà les noms d'appel et les pseudos du salon.
+        return names.strip() or "Amadeus, Kurisu, Makise"
     return _VOCAB + _FILLER_PROMPTS.get(language or "", "")
+
+
+_FALSE_CALL = re.compile(r"(?:(?:on\s+)?parle\s+[aà]\s+amad[eé]us[\s,.:;!?…-]*)+", re.I)
+
+
+def _discord_text(text, prompt):
+    if _FALSE_CALL.fullmatch(text):
+        return ""
+    # Écarter une énumération recopiée depuis le vocabulaire du salon.
+    words = text.strip(" ,.!?…").casefold()
+    if words.count(",") >= 2 and words in prompt.casefold():
+        return ""
+    return text
 
 
 def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None,
@@ -122,8 +177,12 @@ def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None,
     lang = forced or (known if partial else None)
     options = {"temperature": 0.0, "without_timestamps": True} if partial else {}
     if CONFIG.DISCORD:
+        # Éviter de décoder les tampons vides ou quasi silencieux de WebRTC.
+        if audio is not None and (not len(audio) or np.max(np.abs(audio)) < 0.002):
+            return {"text": "", "language": lang or "auto"}
         # Un seul passage, même sur un fond de musique, pour ne pas bloquer le salon.
         options.update(temperature=0.0, without_timestamps=True, max_new_tokens=160)
+    prompt = _prompt(known, names)
     with lock:
         segments, info = model.transcribe(
             audio,
@@ -131,12 +190,14 @@ def _transcribe(model, audio, *, vad: bool, partial: bool, language: str | None,
             vad_filter=vad,
             beam_size=1,
             condition_on_previous_text=False,
-            initial_prompt=_prompt(known, names),
+            initial_prompt=prompt,
             **options,
         )
         # `segments` est un générateur : l'inférence se fait ici, sous le verrou
         text = _unloop("".join(seg.text for seg in segments).strip())
-    if text and not partial and not CONFIG.DISCORD:
+    if CONFIG.DISCORD:
+        text = _discord_text(text, prompt)
+    elif text and not partial:
         _last_language = info.language
     return {"text": text, "language": info.language}
 
@@ -184,7 +245,7 @@ def _load_backup(names):
 
 def transcribe_backup(audio: np.ndarray, *, language: str, names: str) -> dict:
     """Secours Discord indépendant du verrou CUDA. Aucun téléchargement dans le vocal."""
-    model = _load_backup(("base", "small", CONFIG.STT_MODEL))
+    model = _load_backup(("base", "small", _model_name))
     if model is None:
         raise RuntimeError("Aucun modèle Whisper local disponible en secours")
     return _transcribe(model, audio, vad=True, partial=False, language=language, names=names,
@@ -220,12 +281,13 @@ def transcribe_pcm(audio: np.ndarray, *, partial: bool = False, vad: bool = Fals
                    language: str | None = None, names: str = "") -> dict:
     """→ {text, language}. `vad=False` : l'audio a déjà été découpé par le navigateur."""
     args = dict(vad=vad, partial=partial, language=language, names=names)
-    model = get_model()
-    try:
-        return _transcribe(model, audio, **args)
-    except RuntimeError:
-        # DLL CUDA manquante & co : le GPU a chargé mais échoue à l'usage
-        return _transcribe(_cpu_fallback(), audio, **args)
+    # Le sélecteur ne doit pas décharger le modèle au milieu d'une phrase.
+    with _load_lock:
+        model = get_model()
+        try:
+            return _transcribe(model, audio, **args)
+        except RuntimeError:
+            return _transcribe(_cpu_fallback(), audio, **args)
 
 
 def transcribe(audio_bytes: bytes, *, vad: bool = True) -> dict:

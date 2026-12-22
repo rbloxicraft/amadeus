@@ -92,6 +92,19 @@ les lève au retour dans le vocal si la personne est absente. Pour intervenir,
 le compte a besoin des permissions Discord « Déplacer des membres » ou « Rendre
 les membres muets » selon l’action choisie, avec un rôle suffisant.
 
+## Reconnaissance vocale
+
+Dans **Voix**, choisis un modèle Whisper puis clique sur **Charger** ou
+**Télécharger et charger**. Le choix reste enregistré pour Discord. Le modèle
+actuel continue d’écouter pendant le téléchargement. La jauge indique la VRAM
+disponible sur le GPU pour l’ensemble du PC. Essaie **Small** pour économiser
+la mémoire, **Large V3 Turbo** pour la rapidité ou **Large V3** pour la précision.
+
+Si tu dis seulement « Amadeus ? », elle attend ta prochaine phrase en silence.
+Tu as 10 secondes pour la commencer, même si quelqu’un d’autre parle entre-temps.
+Modifie ce délai dans **Réponses → Attente après le nom seul**. Tu peux aussi
+poser directement ta question, par exemple « Amadeus, tu m’entends ? ».
+
 ## Vérifier l’écoute
 
 Dans **En direct**, une phrase grisée a bien été reconnue. En mode « quand on

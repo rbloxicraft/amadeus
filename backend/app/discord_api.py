@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import discord_cfg, moderation, stt
+from . import discord_cfg, moderation, stt, whisper_choices
 from .config import CONFIG
 from .persona import DISCORD_ADDENDUM
 
@@ -191,6 +191,34 @@ async def ws_hub(ws: WebSocket, role: str):
 def _local_only(request: Request) -> None:
     if request.client is None or request.client.host not in ("127.0.0.1", "::1"):
         raise HTTPException(403, "page réservée à ce PC")
+
+
+@router.get("/api/discord/whisper")
+async def whisper_status(request: Request):
+    _local_only(request)
+
+    def info():
+        return {**stt.model_status(), "vram": whisper_choices.vram(),
+                "options": [{"id": name, "label": label, "cached": bool(whisper_choices.cached(name))}
+                            for name, label in whisper_choices.MODELS.items()]}
+
+    return await run_in_threadpool(info)
+
+
+@router.put("/api/discord/whisper")
+async def whisper_switch(body: dict, request: Request):
+    _local_only(request)
+    name = body.get("model")
+    if not isinstance(name, str) or name not in whisper_choices.MODELS:
+        raise HTTPException(422, "Modèle de transcription inconnu")
+    try:
+        await run_in_threadpool(stt.switch_model, name)
+    except BlockingIOError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        log.exception("Changement de modèle Whisper impossible")
+        raise HTTPException(503, "Échec du chargement. Vérifie la connexion, le disque et la VRAM.") from exc
+    return stt.model_status()
 
 
 @router.get("/api/discord/settings")

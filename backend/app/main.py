@@ -582,7 +582,7 @@ async def api_health():
         "mode": CONFIG.MODE,
         "llm": {"configured": is_configured(), "model": llm.current_model(), "brain": llm.current_brain()},
         "tts": {"gpt_sovits": gs_ok, "ref_audio_ok": Path(CONFIG.TTS_REF_AUDIO).exists()},
-        "stt": {"model": CONFIG.STT_MODEL, "ready": _warm["stt"]},
+        "stt": {**stt.model_status(), "ready": _warm["stt"]},
         "memory": {"exchanges": mem["exchanges"], "ready": _warm["memory"]},
     }
 

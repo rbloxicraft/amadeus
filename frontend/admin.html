@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet"
     href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" />
-  <link rel="stylesheet" href="/css/admin.css?v=2" />
+  <link rel="stylesheet" href="/css/admin.css?v=3" />
 </head>
 <body>
   <header class="top">
@@ -91,6 +91,10 @@
             </select>
           </label>
           <label>Mots qui l'appellent <input name="wake_words" placeholder="amadeus, kurisu" /></label>
+          <label>Attente après le nom seul (s)
+            <small>« Amadeus ? » lance une attente silencieuse. Seule la personne qui l’a appelée peut enchaîner sans répéter son nom.</small>
+            <input name="wake_wait_seconds" type="number" min="1" max="120" required />
+          </label>
           <label>Ville par défaut pour la météo <input name="weather_city" placeholder="ex. Lyon" /></label>
           <label>Phrases par réponse <input name="max_lines" type="number" min="1" max="4" /></label>
           <label>Contexte retenu (répliques) <input name="context_lines" type="number" min="0" max="30" /></label>
@@ -158,6 +162,19 @@
         </fieldset>
         <fieldset id="voix" hidden>
           <legend>Écoute et voix</legend>
+          <section class="recognition">
+            <h3>Reconnaissance vocale</h3>
+            <p id="whisper-current" class="hint">Lecture du modèle actif…</p>
+            <div class="row">
+              <select id="whisper" aria-label="Modèle Whisper" disabled></select>
+              <button type="button" class="primary" id="whisper-apply" disabled>Charger</button>
+            </div>
+            <div id="vram" hidden>
+              <meter id="vram-meter" aria-label="VRAM utilisée"></meter>
+              <span id="vram-label"></span>
+            </div>
+            <p id="whisper-note" class="hint" role="status"></p>
+          </section>
           <label>Langue parlée
             <select name="stt_language">
               <option value="fr">Français</option>
@@ -207,6 +224,6 @@
     </section>
   </main>
   <div id="toast" role="status"></div>
-  <script type="module" src="/js/admin.js?v=9"></script>
+  <script type="module" src="/js/admin.js?v=10"></script>
 </body>
 </html>

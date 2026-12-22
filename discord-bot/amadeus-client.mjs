@@ -12,7 +12,8 @@
 //  à tes risques. Connexion au compte : une fois, à la main, dans la fenêtre Discord.
 // ============================================================
 import 'dotenv/config';
-import { norm, phonWords, soundsLike, detect, assess, ruleKey } from '../frontend/js/moderation.mjs';
+import { WakeCalls } from './wake.mjs';
+import { detect, assess, ruleKey } from '../frontend/js/moderation.mjs';
 import { Client } from '@lng2004/discord.js-selfbot-v13';
 import puppeteer from 'puppeteer-core';
 import WebSocket from 'ws';
@@ -233,6 +234,7 @@ async function joinVoice() {
 }
 
 async function leaveVoice() {
+  wake.clear();
   interrupt();
   const b = await find(LABELS.disconnect);
   if (b) await click(b);
@@ -401,18 +403,7 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   pending.set(userId, p);
 }
 
-function calls(text) {
-  const t = norm(text);
-  const compact = t.replace(/ /g, '');
-  const words = phonWords(text);
-  return settings.wake_words.some((w) => {
-    const n = norm(w).trim();
-    if (!n) return false;
-    if (t.includes(n) || compact.includes(n.replace(/ /g, ''))) return true;
-    const p = phonWords(n).join('');
-    return p.length >= 5 && soundsLike(words, p);
-  });
-}
+const wake = new WakeCalls();
 const busy = () => state.thinking || state.speaking || pumping || queue.length > 0;
 
 /* « Suite de conversation » : la personne à qui elle répond peut continuer sans la nommer,
@@ -421,7 +412,7 @@ const busy = () => state.thinking || state.speaking || pumping || queue.length >
    qu'elle dit pendant qu'Amadeus lui répond encore est gardé et traité juste après. */
 function heard(userId, text, tStart, timing) {
   const who = nameOf(userId);
-  const named = calls(text);
+  const { named, wait, continuation } = wake.hear(userId, text, tStart, timing.end, settings);
   const isOwner = settings.owner_id && userId === settings.owner_id;
   // « Merci. », « À bientôt ! » seuls : souvent inventés par Whisper sur du bruit, et pas
   // une vraie relance de toute façon
@@ -429,22 +420,24 @@ function heard(userId, text, tStart, timing) {
   const talking = follow.userId === userId && !filler;
   const followUp = talking && (busy() || (follow.until && tStart < follow.until));
   let answer;
-  if (settings.reply_mode === 'everyone') answer = true;
+  if (wait) answer = false;
+  else if (settings.reply_mode === 'everyone') answer = true;
   else if (settings.reply_mode === 'owner') answer = named || isOwner;
   else answer = named || followUp;
 
-  adminLog('heard', who, text + (answer ? '' : '  (sans réponse)'));
+  adminLog('heard', who, text + (wait ? '  (en attente de la suite)' : answer ? '' : '  (sans réponse)'));
   if (settings.moderation && /^\d+$/.test(userId)) {
     const ban = detect(text, settings);
     if (ban.count) {
       const why = 'mot interdit (' + [...new Set(ban.matches)].join(', ') + ')';
       recordOffense(userId, who, why, ban.count).catch(moderationFailed);
-    } else if (settings.moderate_insults && (named || followUp)) checkInsult(userId, who, text);
+    } else if (!wait && settings.moderate_insults && (named || followUp)) checkInsult(userId, who, text);
   }
+  if (wait) return;
   (answer ? log : logConsole)(`${who} : ${text}${answer ? '  → réponse' : ''}`);
   if (answer && busy()) {
     if (named && settings.interruptible) interrupt();
-    else if (followUp && text.split(/\s+/).length >= 2) {   // pas un « mdr » / bruit isolé
+    else if (continuation || followUp && text.split(/\s+/).length >= 2) {   // pas un « mdr » / bruit isolé
       deferred = { userId, who, timing, text: deferred?.userId === userId ? `${deferred.text} ${text}` : text };
       return;
     } else { remember(`${who}: ${text}`); return; }
@@ -759,6 +752,8 @@ async function pump() {
 
 function onSettings(s) {
   const before = settings;
+  if (before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id
+    || before.wake_wait_seconds !== s.wake_wait_seconds || String(before.wake_words) !== String(s.wake_words))) wake.clear();
   if (before && ruleKey(before) !== ruleKey(s)) {
     strikes = new Map();
     toAmadeus.clear();
