@@ -35,6 +35,7 @@ DEFAULTS = {
     # Les installations existantes conservent leurs deux paliers.
     "moderation": True,
     "moderate_insults": True,
+    "moderate_jabs": False,
     "ban_phonetic": True,
     "ban_count": "phrase",
     "strike_limit": 2,
@@ -64,7 +65,7 @@ DEFAULTS = {
 _ACTIONS = ("log", "disconnect", "mute")
 _CHOICES = {"strike_action": _ACTIONS, "repeat_action": (*_ACTIONS, "off"),
             "ban_count": ("phrase", "occurrence")}
-_LIMITS = {"wake_wait_seconds": (1, 120), "strike_limit": (1, 100), "repeat_limit": (1, 100),
+_LIMITS = {"context_lines": (0, 30), "wake_wait_seconds": (1, 120), "strike_limit": (1, 100), "repeat_limit": (1, 100),
            "strike_window_s": (1, 86400), "repeat_window_s": (1, 86400),
            "strike_mute_s": (10, 3600), "mute_seconds": (10, 3600)}
 

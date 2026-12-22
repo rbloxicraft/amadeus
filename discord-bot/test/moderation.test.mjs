@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assess, detect, ruleKey } from '../../frontend/js/moderation.mjs';
+import { assess, detect, offense, ruleKey } from '../../frontend/js/moderation.mjs';
 
 const cfg = {
   ban_words: ['rouge', 'carton rouge', 'café', 'connard'], ban_count: 'phrase', ban_phonetic: true,
@@ -56,7 +56,27 @@ test('sans récidive, le premier seuil recommence à zéro', () => {
 
 test('seuls les changements de règles ou de salon invalident les compteurs', () => {
   assert.equal(ruleKey(cfg), ruleKey({ ...cfg, voice_volume: 0.6 }));
-  for (const change of [{ ban_words: [] }, { repeat_limit: 4 }, { guild_id: '42' }, { moderation: false }]) {
+  for (const change of [{ ban_words: [] }, { repeat_limit: 4 }, { guild_id: '42' }, { moderation: false }, { moderate_jabs: true }]) {
     assert.notEqual(ruleKey(cfg), ruleKey({ ...cfg, ...change }));
   }
+});
+
+test('piques directes, indépendantes du jugement IA et réservées à Amadeus', () => {
+  const rules = { ...cfg, moderate_jabs: true, moderate_insults: false, wake_words: ['Amadeus', 'Kurisu'] };
+  for (const phrase of ['tes nul', 'Amadéus, t’es vraiment nulle !', 'Tu es bête ou quoi ?', 'Tu sers à rien, Kurisu', 'Mais tu comprends rien']) {
+    assert.equal(offense(phrase, rules, true)?.count, 1, phrase);
+    assert.equal(offense(phrase, rules, false), null);
+    assert.equal(offense(phrase, { ...rules, moderate_jabs: false }, true), null);
+  }
+  for (const phrase of ['Tu es pas nulle', 'Amadeus, il est nul', '« tes nul »', 'Il a dit t’es nul', 'C’est nul', 'Je suis nul', 'Tu es nulle part', 'Tes lunettes']) {
+    assert.equal(offense(phrase, rules, true), null, phrase);
+  }
+});
+
+test('la liste prioritaire ne double pas la sanction pour une pique', () => {
+  const rules = { ...cfg, moderate_jabs: true, ban_words: ['nul'], ban_count: 'occurrence' };
+  const hit = offense('Amadeus, tes nul', rules, true);
+  assert.equal(hit.count, 1);
+  assert.match(hit.reason, /mot interdit/);
+  assert.equal(offense('nul nul', rules, false).count, 2);
 });

@@ -62,8 +62,39 @@ export function detect(text, cfg) {
   return { matches, count: cfg.ban_count === 'occurrence' ? matches.length : Math.min(1, matches.length) };
 }
 
+// Une pique doit viser directement Amadeus. Garder la phrase entière pour
+// écarter les citations, négations et commentaires sur une autre personne.
+const jabPatterns = [
+  /^(?:t es|tes|tu es) (?:nul|nulle|nuls|nulles|bete|debile|idiot|idiote|lent|lente|inutile|mauvais|mauvaise|ridicule|a la ramasse|a cote de la plaque)$/,
+  /^tu (?:ne )?sers (?:strictement |vraiment )?a rien$/,
+  /^tu (?:ne )?comprends? (?:jamais )?rien$/,
+  /^(?:quelle |quel )?(?:nul|nulle|idiot|idiote)$/,
+];
+
+function directJab(text, names) {
+  if (/[«»“”"]/.test(text)) return false;
+  let phrase = tokens(text).join(' ');
+  for (const name of names.map(n => tokens(n).join(' ')).filter(Boolean).sort((a, b) => b.length - a.length)) {
+    if (phrase.startsWith(name + ' ')) phrase = phrase.slice(name.length + 1);
+    if (phrase.endsWith(' ' + name)) phrase = phrase.slice(0, -name.length - 1);
+  }
+  phrase = phrase.replace(/^(?:(?:mais|franchement|serieux|oh|bah|ben|toi) )+/, '')
+    .replace(/ (?:toi|la|ou quoi|quoi|quand meme)$/, '')
+    .replace(/^(t es|tes|tu es) (?:(?:vraiment|trop|tellement|super|tres|un peu|completement|totalement|si|bien) )+/, '$1 ');
+  return jabPatterns.some(pattern => pattern.test(phrase));
+}
+
+export function offense(text, cfg, addressed) {
+  const { count, matches } = detect(text, cfg);
+  if (count) return { count, reason: 'mot interdit (' + [...new Set(matches)].join(', ') + ')' };
+  if (addressed && cfg.moderate_jabs && directJab(text, cfg.wake_words || [])) {
+    return { count: 1, reason: 'pique envers Amadeus' };
+  }
+  return null;
+}
+
 export function ruleKey(cfg) {
-  return JSON.stringify([cfg.guild_id, cfg.voice_channel_id, cfg.moderation, cfg.moderate_insults,
+  return JSON.stringify([cfg.guild_id, cfg.voice_channel_id, cfg.moderation, cfg.moderate_insults, cfg.moderate_jabs,
     cfg.ban_words, cfg.ban_count, cfg.ban_phonetic, cfg.strike_limit, cfg.strike_window_s,
     cfg.strike_action, cfg.strike_mute_s, cfg.repeat_limit, cfg.repeat_window_s,
     cfg.repeat_action, cfg.mute_seconds]);

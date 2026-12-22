@@ -1,4 +1,4 @@
-import { assess, detect } from './moderation.mjs';
+import { assess, offense } from './moderation.mjs?v=2';
 /* Page de configuration d'Amadeus sur Discord : état, commandes, réglages (enregistrés à chaque
    changement), journal en direct, mémoire. Réservée à ce PC (127.0.0.1). */
 const $ = (s) => document.querySelector(s);
@@ -234,12 +234,15 @@ function updateRules() {
   $('#undo-rules').disabled = $('#apply-rules').disabled = !changed;
   $('#categories [data-panel="moderation"]').classList.toggle('dirty', changed);
   const summary = $('#rule-summary');
+  const warning = $('#jab-warning');
+  warning.hidden = !(cfg.moderation && cfg.moderate_jabs && cfg.strike_limit === 1 && cfg.strike_action !== 'log');
+  warning.textContent = warning.hidden ? '' : 'Dès la première pique, ' + actionLabel(cfg.strike_action, cfg.strike_mute_s) + '.';
   if (!cfg.moderation) {
     summary.textContent = 'Modération désactivée. Amadeus continue d’éviter les mots de la liste dans ses réponses.';
   } else if (fields.some(el => !el.validity.valid && !el.disabled)) {
     summary.textContent = 'Vérifie les valeurs des seuils et des durées.';
-  } else if (!n && !cfg.moderate_insults) {
-    summary.textContent = 'Aucun déclencheur actif. Ajoute un mot ou active la détection des insultes.';
+  } else if (!n && !cfg.moderate_insults && !cfg.moderate_jabs) {
+    summary.textContent = 'Aucun déclencheur actif. Ajoute un mot ou active les insultes ou les piques.';
   } else {
     const strikes = count => count + (count > 1 ? ' infractions' : ' infraction');
     summary.textContent = strikes(cfg.strike_limit) + ' en ' + duration(cfg.strike_window_s) +
@@ -285,11 +288,11 @@ $('#simulate').onclick = () => {
   const output = $('#test-result');
   if (!text) return $('#sample').focus();
   if (!cfg.moderation) { output.textContent = 'Modération désactivée.'; return; }
-  const { count, matches } = detect(text, cfg);
-  if (!count) { output.textContent = 'Aucun mot interdit détecté.'; return; }
-  const result = assess(simulation, count, Date.now(), cfg);
+  const hit = offense(text, { ...cfg, wake_words: settings.wake_words }, true);
+  if (!hit) { output.textContent = 'Aucune infraction détectée localement.'; return; }
+  const result = assess(simulation, hit.count, Date.now(), cfg);
   simulation = result.next;
-  output.textContent = matches.join(', ') + ' · ' + (result.repeat ? 'Récidive' : 'Premier seuil')
+  output.textContent = hit.reason + ' · ' + (result.repeat ? 'Récidive' : 'Premier seuil')
     + ' ' + result.total + '/' + result.limit + ' · '
     + (result.action ? actionLabel(result.action, result.duration) : 'aucune sanction');
 };
@@ -407,6 +410,14 @@ $('#mem-save').onclick = async () => {
   if (!v) return toast('Texte vide : pour repartir de zéro, utilise « Tout effacer ».');
   try { await api('/api/memory', { method: 'PUT', body: JSON.stringify({ profile: v }) }); toast('Mémoire enregistrée.'); }
   catch (e) { toast(e.message); }
+};
+$('#mem-clean').onclick = async () => {
+  if (!confirm('Effacer les échanges et le résumé du serveur ? Seule la fiche KURISU enregistrée sera conservée.')) return;
+  try {
+    await api('/api/memory?keep_persona=true', { method: 'DELETE' });
+    await loadMemory();
+    toast('Échanges oubliés. Personnalité conservée.');
+  } catch (e) { toast(e.message); }
 };
 $('#mem-wipe').onclick = async () => {
   if (!confirm('Effacer toute sa mémoire du serveur ? Impossible d\'annuler.')) return;

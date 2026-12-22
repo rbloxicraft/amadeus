@@ -117,7 +117,9 @@
           </label>
           <label class="check"><input type="checkbox" name="ban_phonetic" /> Inclure les variantes phonétiques</label>
           <label class="check"><input type="checkbox" name="moderate_insults" /> Compter aussi les insultes envers Amadeus</label>
-          <p class="hint">Chaque personne a son compteur. Une insulte compte une fois si aucun mot interdit n’a déjà été retenu.</p>
+          <label class="check"><input type="checkbox" name="moderate_jabs" /> Compter les piques envers Amadeus</label>
+          <p class="hint">« T’es nulle », « t’es bête ou quoi » ou « tu sers à rien » comptent une fois quand on s’adresse à elle. Les mots interdits restent prioritaires.</p>
+          <p id="jab-warning" class="hint" hidden></p>
           <div class="ladder">
             <section>
               <h3>Premier seuil</h3>
@@ -146,7 +148,7 @@
           <p id="rule-summary" aria-live="polite"></p>
           <div class="simulator">
             <h3>Test sans sanction</h3>
-            <p class="hint">Teste plusieurs phrases à la suite. Ce test local ignore les insultes jugées par l’IA.</p>
+            <p class="hint">Teste les mots interdits et les piques comme si tu parlais à Amadeus. Les insultes évaluées par l’IA sont exclues du test.</p>
             <div class="row"><input id="sample" placeholder="Phrase à tester" aria-label="Phrase à tester" maxlength="500" />
               <button type="button" id="simulate">Tester</button>
               <button type="button" id="reset-test">Effacer</button>
@@ -219,11 +221,12 @@
       <textarea id="memory" spellcheck="false" placeholder="Rien pour l'instant."></textarea>
       <div class="actions">
         <button id="mem-save" class="primary">Enregistrer</button>
+        <button id="mem-clean">Oublier les échanges</button>
         <button id="mem-wipe" class="danger">Tout effacer</button>
       </div>
     </section>
   </main>
   <div id="toast" role="status"></div>
-  <script type="module" src="/js/admin.js?v=10"></script>
+  <script type="module" src="/js/admin.js?v=11"></script>
 </body>
 </html>

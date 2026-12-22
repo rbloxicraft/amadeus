@@ -49,6 +49,7 @@ class Modes(unittest.TestCase):
         if discord:
             rules_url = "/api/discord/settings"
             original = client.get(rules_url).json()
+            self.assertFalse(original["moderate_jabs"])
             self.assertEqual(original["strike_limit"], 2)
             self.assertEqual(original["repeat_action"], "mute")
             for bad in ({"strike_limit": 0}, {"repeat_limit": 1.5}, {"repeat_window_s": -1},
@@ -57,7 +58,8 @@ class Modes(unittest.TestCase):
                 self.assertEqual(result.status_code, 422)
                 self.assertEqual(client.get(rules_url).json(), original)
             changes = {"strike_limit": 3, "strike_action": "log", "repeat_action": "off",
-                       "ban_phonetic": False, "ban_count": "occurrence", "moderate_insults": False}
+                       "ban_phonetic": False, "ban_count": "occurrence", "moderate_insults": False,
+                       "moderate_jabs": True}
             result = client.put(rules_url, json=changes)
             self.assertEqual(result.status_code, 200)
             self.assertEqual(client.get(rules_url).json(), {**original, **changes})
@@ -69,6 +71,7 @@ class Modes(unittest.TestCase):
                 "/ws/stage", headers={"origin": origin}
             ) as stage:
                 updated = bot.receive_json()["settings"]
+                self.assertTrue(updated["moderate_jabs"])
                 self.assertEqual(updated["max_lines"], 1)
                 self.assertEqual(updated["strike_limit"], 3)
                 self.assertNotIn("ban_words", stage.receive_json()["settings"])
@@ -84,6 +87,10 @@ class Modes(unittest.TestCase):
                 self.assertEqual(state["log"], [{"text": "214"}])
                 client.post("/api/discord/command", json={"action": "leave"})
                 self.assertEqual(bot.receive_json()["action"], "leave")
+                with patch.object(memory, "wipe") as wipe:
+                    client.delete("/api/memory?keep_persona=true").raise_for_status()
+                    wipe.assert_called_once_with(True)
+                    self.assertEqual(bot.receive_json()["action"], "forget")
 
         messages = []
 

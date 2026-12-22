@@ -204,6 +204,7 @@ async def chat(body: dict):
         raise HTTPException(400, "message vide")
     if (body.get("mode") == "discord") != CONFIG.DISCORD:
         raise HTTPException(400, "mauvais mode de conversation")
+    epoch = memory.generation()
     said = message
     if CONFIG.DISCORD:
         speaker = (body.get("speaker") or "").strip()[:60]
@@ -299,13 +300,14 @@ async def chat(body: dict):
 
             emotion = parser.first_emotion or "neutral"
             reply = parser.reply or parser.say_ja
-            _remember_turn(session_id, said, parser.formatted() or parser.raw.strip())
+            if epoch == memory.generation():
+                _remember_turn(session_id, said, parser.formatted() or parser.raw.strip())
             timing["llm_total_ms"] = ms()
             log.info("tour: %s", json.dumps({**timing, **usage}, ensure_ascii=False))
             yield _sse("done", {"reply": reply, "emotion": emotion, "timing": {**timing, **usage}})
 
             # Mémoire en arrière-plan (ne bloque pas la réponse)
-            threading.Thread(target=memory.store_exchange, args=(said, reply), daemon=True).start()
+            threading.Thread(target=memory.store_exchange, args=(said, reply, epoch), daemon=True).start()
         except Exception as e:
             log.exception("Erreur /api/chat")
             yield _sse("error", {"message": str(e)})
@@ -606,12 +608,15 @@ async def api_memory_put(body: dict):
 
 
 @app.delete("/api/memory")
-async def api_memory_delete():
-    await run_in_threadpool(memory.wipe)
-    await run_in_threadpool(voice.baseline().clear)
+async def api_memory_delete(keep_persona: bool = False):
+    await run_in_threadpool(memory.wipe, keep_persona)
     _memory_prefetch.clear()
     with _hist_lock:
         _sessions.clear()
+    if CONFIG.DISCORD:
+        await discord_api.clear_context()
+    else:
+        await run_in_threadpool(voice.baseline().clear)
     return {"ok": True}
 
 

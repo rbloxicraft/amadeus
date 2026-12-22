@@ -59,7 +59,10 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
   dans **En direct** permet de suivre le compteur et les actions pour chaque personne.
 - **Mémoire** du serveur : modifiable, effaçable. La section `## KURISU` du profil (son
   personnage) n'est jamais réécrite par le résumé automatique : elle ne change que si tu
-  la modifies toi-même.
+  la modifies toi-même. **Oublier les échanges** efface le résumé et les échanges
+  enregistrés, vide le contexte vocal et conserve la fiche `## KURISU`.
+  **Tout effacer** supprime aussi la fiche. Ces actions ne touchent ni aux journaux
+  ni aux réglages, aux sanctions ou à la mémoire du mode navigateur.
 
 ## Régler les infractions
 
@@ -73,6 +76,11 @@ proches déclenchent trop de faux positifs.
   le dessus sur les mots qu’elle contient.
 - **Insultes envers Amadeus** ajoute une infraction au même compteur si le modèle
   détecte une insulte qui lui est adressée et qu’aucun mot interdit n’a déjà compté.
+- **Compter les piques envers Amadeus** est une option indépendante, désactivée
+  par défaut. Les formules directes comme « Amadeus, t’es nulle » ou « tu sers à
+  rien » comptent une fois quand on l’appelle ou qu’on poursuit sa conversation.
+  Le test local simule une phrase qui lui est adressée. Un mot interdit a priorité
+  sur une pique, qui a priorité sur le jugement de l’IA.
 - **Premier seuil** utilise une fenêtre glissante par personne. Par défaut, deux
   infractions en moins de 120 secondes déconnectent la personne du vocal.
 - **Récidive** s’applique après chaque action. Par défaut, une nouvelle infraction

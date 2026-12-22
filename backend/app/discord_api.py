@@ -27,7 +27,8 @@ def voice_prompt(persona: str, said: str, body: dict) -> tuple[str, str, str]:
     if present:
         parts.append("People in the voice channel (nickname = Discord name). Use the spoken "
                      "names without underscores or platform suffixes: " + ", ".join(present))
-    context = [str(line)[:300] for line in (body.get("context") or [])[-30:]]
+    size = max(0, min(30, cfg["context_lines"]))
+    context = [str(line)[:300] for line in (body.get("context") or [])[-size:]] if size else []
     if context:
         parts.append("Recent conversation (not addressed to you):\n" + "\n".join(context))
     parts.append(f"[speech-to-text] {said}")
@@ -237,6 +238,10 @@ async def discord_settings_put(body: dict, request: Request):
     await _hub.send(_hub.bots, {"type": "settings", "settings": cfg})
     await _hub.send(_hub.stages, {"type": "settings", "settings": _stage_settings(cfg)})
     return cfg
+
+
+async def clear_context():
+    await _hub.send(_hub.bots, {"type": "command", "action": "forget"})
 
 
 @router.post("/api/discord/command")

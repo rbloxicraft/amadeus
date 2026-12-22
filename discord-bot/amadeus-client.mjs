@@ -13,7 +13,7 @@
 // ============================================================
 import 'dotenv/config';
 import { WakeCalls } from './wake.mjs';
-import { detect, assess, ruleKey } from '../frontend/js/moderation.mjs';
+import { offense, assess, ruleKey } from '../frontend/js/moderation.mjs';
 import { Client } from '@lng2004/discord.js-selfbot-v13';
 import puppeteer from 'puppeteer-core';
 import WebSocket from 'ws';
@@ -234,7 +234,7 @@ async function joinVoice() {
 }
 
 async function leaveVoice() {
-  wake.clear();
+  clearConversation();
   interrupt();
   const b = await find(LABELS.disconnect);
   if (b) await click(b);
@@ -306,11 +306,28 @@ async function keepAlive() {
 
 const HALLUCINATION = /sous-titr|amara\.org|merci d'avoir regard|thanks for watching|ご視聴|字幕|チャンネル登録/i;
 const pending = new Map();
+// Le backend mémorise déjà les questions et les réponses. Ne lui transmettre
+// ici que les conversations ambiantes entendues dans le salon actuel.
 const recent = [];
+let conversation = 0;
+function clearConversation() {
+  conversation++;
+  recent.length = sttQueue.length = 0;
+  for (const p of pending.values()) clearTimeout(p.timer);
+  pending.clear();
+  wake.clear();
+  toAmadeus.clear();
+  follow = { userId: null, until: 0 };
+  deferred = null;
+}
 let follow = { userId: null, until: 0 };
 let deferred = null;   // ce que la personne a enchaîné pendant qu'Amadeus lui répondait encore
 
-function remember(line) { recent.push(line); recent.splice(0, Math.max(0, recent.length - 40)); }
+function remember(line) {
+  if (settings.context_lines <= 0) return;
+  recent.push(line);
+  recent.splice(0, Math.max(0, recent.length - settings.context_lines));
+}
 
 function wav(pcm, rate, ch) {
   const h = Buffer.alloc(44);
@@ -375,6 +392,7 @@ async function pumpStt() {
 }
 
 async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
+  const origin = conversation;
   const t0 = Date.now();
   // pseudo d'un nouveau venu : demandé pendant que Whisper travaille
   const member = user && !guild()?.members.cache.has(user) ? guild()?.members.fetch(user).catch(() => {}) : null;
@@ -391,6 +409,7 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   const f = (ms) => (ms / 1000).toFixed(1);
   logConsole(`[stt] ${f(secs * 1000)} s d'audio : attente ${f(t0 - tEnd)} s, Whisper ${f(sttDone - t0)} s, file ${sttQueue.length}`);
   if (member) await Promise.race([member, sleep(1500)]);
+  if (origin !== conversation) return;
   if (text.replace(/[\s.,!?…。、]/g, '').length < 2 || HALLUCINATION.test(text) || repetitive(text)) return;
   const p = pending.get(userId) || { texts: [] };
   p.texts.push(text);
@@ -427,11 +446,11 @@ function heard(userId, text, tStart, timing) {
 
   adminLog('heard', who, text + (wait ? '  (en attente de la suite)' : answer ? '' : '  (sans réponse)'));
   if (settings.moderation && /^\d+$/.test(userId)) {
-    const ban = detect(text, settings);
-    if (ban.count) {
-      const why = 'mot interdit (' + [...new Set(ban.matches)].join(', ') + ')';
-      recordOffense(userId, who, why, ban.count).catch(moderationFailed);
-    } else if (!wait && settings.moderate_insults && (named || followUp)) checkInsult(userId, who, text);
+    const addressed = !wait && (named || followUp);
+    const hit = offense(text, settings, addressed);
+    if (hit) {
+      recordOffense(userId, who, hit.reason, hit.count).catch(moderationFailed);
+    } else if (addressed && settings.moderate_insults) checkInsult(userId, who, text);
   }
   if (wait) return;
   (answer ? log : logConsole)(`${who} : ${text}${answer ? '  → réponse' : ''}`);
@@ -466,6 +485,7 @@ const saveMutes = () => { try { writeFileSync(MUTESFILE, JSON.stringify(mutes));
 /* chaque phrase adressée à Amadeus est jugée à part (même si elle n'y répond pas) */
 const toAmadeus = new Map();   // userId → ses dernières phrases adressées à Amadeus
 function checkInsult(userId, who, text) {
+  const origin = conversation;
   const rules = strikes;
   const before = toAmadeus.get(userId) || [];
   toAmadeus.set(userId, [...before, text].slice(-3));
@@ -474,7 +494,7 @@ function checkInsult(userId, who, text) {
     body: JSON.stringify({ speaker: who, message: text, before }),
   })
     .then((r) => r.json())
-    .then((d) => (d.insult && rules === strikes ? recordOffense(userId, who, 'insulte envers Amadeus', 1) : null))
+    .then((d) => (d.insult && rules === strikes && origin === conversation ? recordOffense(userId, who, 'insulte envers Amadeus', 1) : null))
     .catch(moderationFailed);
 }
 function moderationFailed(e) { log('modération :', e.message); adminLog('error', null, `Modération impossible : ${e.message}`); }
@@ -559,8 +579,7 @@ async function reply(userId, who, text, timing) {
   const my = ++turn;
   state.thinking = true;
   sendStatus();
-  const context = recent.slice(-settings.context_lines);
-  remember(`${who}: ${text}`);
+  const context = settings.context_lines > 0 ? recent.slice(-settings.context_lines) : [];
   if (Math.random() < 0.5) hubSend({ type: 'divergence' });
   chatAbort = new AbortController();
   const r = await fetch(`${API}/api/chat`, {
@@ -598,7 +617,6 @@ async function reply(userId, who, text, timing) {
       } else if (ev === 'done') {
         state.thinking = false;
         adminLog('said', 'Amadeus', d.reply);
-        remember(`Amadeus: ${d.reply}`);
         follow.userId = userId;
       } else if (ev === 'error') throw new Error(d.message);
     }
@@ -752,15 +770,17 @@ async function pump() {
 
 function onSettings(s) {
   const before = settings;
-  if (before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id
-    || before.wake_wait_seconds !== s.wake_wait_seconds || String(before.wake_words) !== String(s.wake_words))) wake.clear();
+  const moved = before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id);
+  if (moved && !wantVoice) clearConversation();
+  if (before && (before.wake_wait_seconds !== s.wake_wait_seconds || String(before.wake_words) !== String(s.wake_words))) wake.clear();
+  if (s.context_lines === 0) recent.length = 0;
   if (before && ruleKey(before) !== ruleKey(s)) {
     strikes = new Map();
     toAmadeus.clear();
   }
   settings = s;
   page?.evaluate((v) => { if (window.__amadeus) window.__amadeus.endSilence = v; }, s.end_silence_s).catch(() => {});
-  if (before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id) && wantVoice) {
+  if (moved && wantVoice) {
     leaveVoice().catch(() => {});      // la boucle d'entretien rejoindra le nouveau salon
   }
 }
@@ -769,6 +789,7 @@ async function onCommand(m) {
   if (m.action === 'join') wantVoice = true;
   else if (m.action === 'leave') { wantVoice = false; await leaveVoice(); }
   else if (m.action === 'stop') interrupt();
+  else if (m.action === 'forget') { clearConversation(); interrupt(); }
   else if (m.action === 'say' && m.text) {
     if (busy()) interrupt();
     await reply(settings.owner_id || 'owner', settings.owner_name || 'Moi', m.text).catch(replyFailed);
