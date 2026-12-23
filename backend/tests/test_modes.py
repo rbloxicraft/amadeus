@@ -120,6 +120,9 @@ class Modes(unittest.TestCase):
                 main._loading_memory.clear()
             self.assertEqual(main._retrieve_for("test", "Bonjour"), [{"user": "ancien"}])
 
+        if discord:
+            self.check_members_and_vision(client, main, memory)
+
         model = Mock()
         model.transcribe.return_value = ([SimpleNamespace(text="Salut")], SimpleNamespace(language="fr"))
         with patch.object(stt, "get_model", return_value=model):
@@ -127,6 +130,47 @@ class Modes(unittest.TestCase):
             args = model.transcribe.call_args.kwargs
             self.assertEqual("Max" in args["initial_prompt"], discord)
             self.assertEqual("max_new_tokens" in args, discord)
+
+    def check_members_and_vision(self, client, main, memory):
+        cfg = "/api/discord/settings"
+        url = "/api/discord/members"
+        client.put(cfg, json={"guild_id": "100", "max_lines": 2}).raise_for_status()
+        body = {"session_id": "same-room", "message": "Tu te souviens de moi ?", "mode": "discord",
+                "speaker": "Alex", "speaker_id": "1"}
+        frame = "data:image/jpeg;base64,/9j/AAA="
+        self.assertEqual(client.post("/api/chat", json={**body, "frame": frame}).status_code, 422)
+        self.assertEqual(client.post("/api/chat", json={**body, "spontaneous": True}).status_code, 409)
+        self.assertEqual(client.put(cfg, json={"vision_enabled": "false"}).status_code, 422)
+        client.put(cfg, json={"vision_enabled": True, "spontaneous": True}).raise_for_status()
+        seen = []
+
+        async def answer(messages, **kwargs):
+            seen.append(str(messages))
+            yield "[joy]はい。 ||| Oui.\n[neutral]いいえ。 ||| Non."
+
+        with patch.object(main, "stream_chat", answer), patch.object(main.llm, "stream_vision", answer), \
+                patch.object(memory, "_embed", return_value=[[0.5, 0.9]]):
+            for who, game in (("1", "Mario"), ("2", "Sonic")):
+                memory.store_exchange(f"Alex: je joue à {game}.", "OK", identity="100/" + who)
+            self.assertEqual(len(memory.retrieve_relevant("jeu", identity="100/1")), 1)
+            with patch.object(memory, "store_exchange"):
+                for who, game, other in (("1", "Mario", "Sonic"), ("2", "Sonic", "Mario")):
+                    r = client.post("/api/chat", json={**body, "speaker_id": who})
+                    self.assertEqual(r.text.count("event: say"), 1)
+                    self.assertIn(game, seen[-1])
+                    self.assertNotIn(other, seen[-1])
+                client.post("/api/chat", json={**body, "frame": frame, "context": ["SECRET"]})
+                self.assertIn(frame, seen[-1])
+                self.assertNotIn("SECRET", seen[-1])
+                self.assertNotIn("Mario", seen[-1])
+            self.assertEqual(len(client.get(url).json()["members"]), 2)
+            edit = {"guild": "100", "affinity": 55, "facts": [], "notes": "Test"}
+            client.put(url + "/1", json=edit).raise_for_status()
+            self.assertEqual(client.get(url).json()["members"]["1"]["affinity"], 55)
+            client.delete("/api/memory?keep_persona=true").raise_for_status()
+            self.assertFalse(client.get(url).json()["members"])
+            self.assertEqual(memory.stats()["exchanges"], 0)
+            memory.save_profile("discord")
 
     def test_fixed_profile(self):
         from app.memory import _split_fixed

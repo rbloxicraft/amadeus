@@ -97,7 +97,7 @@ def generation() -> int:
 
 # ---------------------------------------------------------------- stockage
 
-def store_exchange(user_text: str, reply_text: str, epoch: int | None = None) -> None:
+def store_exchange(user_text: str, reply_text: str, epoch: int | None = None, identity: str = "") -> None:
     """Archive un échange (vectoriel + file d'attente de résumé). Thread-safe."""
     global _exchange_count
     if epoch is None:
@@ -111,6 +111,13 @@ def store_exchange(user_text: str, reply_text: str, epoch: int | None = None) ->
         "ts": ts,
     }
     try:
+        if identity:
+            from . import members
+            with _lock:
+                if epoch != generation():
+                    return
+                name, _, message = user_text.partition(": ")
+                members.change(identity, name, message=message)
         # calcul hors du verrou de la base : archiver ne doit pas retarder la phrase suivante
         emb = _embed([f"U: {user_text}\nK: {reply_text}"])[0]
         with _lock:
@@ -121,9 +128,11 @@ def store_exchange(user_text: str, reply_text: str, epoch: int | None = None) ->
                 ids=[f"ex-{uuid.uuid4().hex}"],
                 embeddings=[emb],
                 documents=[json.dumps(record, ensure_ascii=False)],
-                metadatas=[{"ts": ts}],
+                metadatas=[{"ts": ts, "member": identity}],
             )
             _exchange_count += 1
+            if identity:  # Ne jamais fusionner les fiches dans le profil partagé.
+                return
             _pending_exchanges.append(record)
             need_summary = len(_pending_exchanges) >= CONFIG.MEMORY_SUMMARY_EVERY
             pending = list(_pending_exchanges)
@@ -203,7 +212,7 @@ Do not include a title or a KURISU section.\n""" + prompt
 # ---------------------------------------------------------------- retrieval
 
 def retrieve_relevant(query: str, k: int | None = None,
-                      exclude_users: set[str] | None = None) -> list[dict]:
+                      exclude_users: set[str] | None = None, identity: str = "") -> list[dict]:
     """Récupère les k échanges les plus proches sémantiquement.
 
     `exclude_users` : messages déjà présents dans l'historique envoyé au LLM. Chaque échange
@@ -221,7 +230,8 @@ def retrieve_relevant(query: str, k: int | None = None,
             n = _exchange_count
             if n == 0:
                 return []
-            res = col.query(query_embeddings=[emb], n_results=min(k + len(exclude), n))
+            res = col.query(query_embeddings=[emb], n_results=min(k + len(exclude), n),
+                            where={"member": identity} if identity else None)
         out = []
         for doc in res["documents"][0]:
             try:
@@ -262,6 +272,9 @@ def wipe(keep_persona: bool = False) -> None:
         fixed = _split_fixed(get_profile())[0] if keep_persona else ""
         _get_collection()
         _client.delete_collection("amadeus_memories")
+        if CONFIG.DISCORD:
+            from . import members
+            members.clear()
         _generation += 1
         _collection = None
         _exchange_count = 0

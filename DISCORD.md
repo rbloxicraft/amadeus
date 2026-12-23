@@ -64,6 +64,47 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
   **Tout effacer** supprime aussi la fiche. Ces actions ne touchent ni aux journaux
   ni aux réglages, aux sanctions ou à la mémoire du mode navigateur.
 
+## Fiches, affinité et prise de parole
+
+**Mémoire individuelle** utilise le serveur et l’identifiant Discord, même en cas de changement
+de pseudo. Un membre peut indiquer « J’aime le piano » ou « Je travaille sur un jeu ». La fiche
+conserve jusqu’à douze faits explicites en français. **Actualiser** recharge les fiches et
+**Enregistrer la fiche** permet de corriger les faits, les notes et l’affinité. Une modification
+de la fiche ne supprime pas les échanges archivés. Le profil partagé existant reste commun.
+Les nouveaux échanges identifiés restent séparés par compte. Une demande de rappel comme
+« Tu te souviens de ce que je t’ai dit hier ? » recherche uniquement dans ceux de la personne.
+
+L’affinité évolue de −100 à +100. Un remerciement ou un compliment reconnu dans une demande
+ajoute 2 points au maximum par minute. Une infraction comptée retire 4 points. À partir de +10,
+elle est plus complice. À −10 ou moins, elle est plus réservée. Les sanctions restent identiques.
+
+Dans **Réponses**, le nombre de phrases est un maximum. Les réponses simples et les interventions
+spontanées tiennent sur une ligne. Active **Interventions spontanées** en mode « Quand on
+l’appelle » pour lui permettre de répondre à une question au groupe comme « Quelqu’un sait
+comment ça marche ? ». Elle attend un silence et respecte un délai après sa dernière réponse
+(120 secondes par défaut). L’option est désactivée à l’installation.
+
+## Vision et diagnostic
+
+Dans **Stream**, active la vision avec l’accord du membre. Il peut demander « Amadeus, regarde
+mon stream » en partageant son écran. Pour choisir toi-même un partage, sélectionne le membre
+puis **Commenter**. La réponse est audible dans tout le salon. Si le partage est ouvert dans la
+fenêtre Discord d’Amadeus et qu’il n’y a qu’une piste vidéo distante sans caméra concurrente,
+elle utilise une image en direct. Sinon elle demande l’aperçu Discord du membre, parfois
+décalé ou indisponible. Elle ne capture pas le bureau du PC.
+
+Une image et la question partent vers le fournisseur principal configuré dans `backend/.env`
+avec `VISION_MODEL` (par défaut `glm-5.3-flash`). Les fiches, les noms des autres membres et
+l’historique ne sont pas joints. La capture n’est pas archivée par Amadeus. La vision est
+désactivée par défaut. Les appels au fournisseur peuvent être facturés.
+
+**Temps de réponse** détaille le dernier tour vocal et la moyenne sur 20 réponses au plus.
+Le premier délai comprend le silence de fin et la file d’attente. Viennent ensuite Whisper,
+le temps jusqu’à la première réplique et la synthèse jusqu’au premier son programmé localement.
+Le délai réseau jusqu’aux auditeurs reste inconnu. Le modèle utilisé est indiqué en cas de
+repli. Après une erreur de solde, le fournisseur est mis en pause 30 minutes. Le sélectionner
+à nouveau permet de réessayer après recharge.
+
 ## Régler les infractions
 
 Dans **Réglages → Modération**, saisis un mot ou une expression par ligne. Tu peux

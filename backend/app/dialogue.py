@@ -30,7 +30,8 @@ def _clean(s: str) -> str:
 
 class LineParser:
     def __init__(self, user_writes_japanese: bool = True, early_phrase: bool = False,
-                 early_min_chars: int = 8) -> None:
+                 early_min_chars: int = 8, max_lines: int | None = None) -> None:
+        self.max_lines = max_lines
         # False : une ligne japonaise sans « ||| » est un oubli du modèle → événement
         # `translate` (sous-titre fourni plus tard par set_fr) au lieu d'afficher du japonais
         self.user_ja = user_writes_japanese
@@ -89,6 +90,8 @@ class LineParser:
 
     def _process(self, line: str, final: bool) -> list[dict]:
         out: list[dict] = []
+        if self.max_lines and len(self.lines) >= self.max_lines:
+            return out
         if not line.strip():
             return out
         m = _TAG_RE.match(line)
@@ -111,6 +114,18 @@ class LineParser:
                 # modèle distrait (français ou anglais avant « ||| ») : GPT-SoVITS lirait du
                 # charabia → pas de voix pour cette ligne (traduction de secours si aucune)
                 ja = ""
+            if self.max_lines == 1 and ja:
+                # Si le modèle a collé plusieurs phrases sur une ligne, attendre
+                # la traduction uniquement dans ce cas pour garder la même paire.
+                sentences = re.split(r"(?<=[。！？!?])\s*(?=[^。！？!?\s」』])", ja)
+                if len(sentences) > 1:
+                    if not final:
+                        return out
+                    subtitles = re.split(r"(?<=[.!?])\s+(?=[^\s!?])", _clean(fr))
+                    if len(sentences) == len(subtitles):
+                        # Écarter une question rhétorique ou une interjection initiale.
+                        index = 1 if sentences[0].endswith(("?", "？")) or len(sentences[0]) < 5 else 0
+                        ja, fr = sentences[index], subtitles[index]
             if not self._said and ja:
                 remainder = ja[self._early:].lstrip()
                 if remainder:

@@ -30,6 +30,9 @@ DEFAULTS = {
     "stt_words": [],
     "min_speech_s": 0.6,           # plus court = bruit, ignoré
     "end_silence_s": 0.5,          # silence qui marque la fin d'une phrase (plus court = répond plus vite)
+    "spontaneous": False,
+    "spontaneous_delay": 120,
+    "vision_enabled": False,
     "context_lines": 12,           # ce qui s'est dit récemment, transmis avec chaque question
     "interruptible": True,         # l'appeler pendant qu'elle parle la coupe
     # Les installations existantes conservent leurs deux paliers.
@@ -65,12 +68,15 @@ DEFAULTS = {
 _ACTIONS = ("log", "disconnect", "mute")
 _CHOICES = {"strike_action": _ACTIONS, "repeat_action": (*_ACTIONS, "off"),
             "ban_count": ("phrase", "occurrence")}
-_LIMITS = {"context_lines": (0, 30), "wake_wait_seconds": (1, 120), "strike_limit": (1, 100), "repeat_limit": (1, 100),
+_LIMITS = {"spontaneous_delay": (30, 1800), "max_lines": (1, 4), "context_lines": (0, 30),
+           "wake_wait_seconds": (1, 120), "strike_limit": (1, 100), "repeat_limit": (1, 100),
            "strike_window_s": (1, 86400), "repeat_window_s": (1, 86400),
            "strike_mute_s": (10, 3600), "mute_seconds": (10, 3600)}
 
 
 def _rule(key, value):
+    if key in ("vision_enabled", "spontaneous") and type(value) is not bool:
+        raise ValueError(f"{key} doit être un booléen")
     if key in _CHOICES and value not in _CHOICES[key]:
         raise ValueError(f"Choix invalide pour {key}")
     if key in _LIMITS:

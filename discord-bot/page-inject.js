@@ -124,8 +124,11 @@
       for (let i = 0; i < x.length; i++) s += x[i] * x[i];
       const rms = Math.sqrt(s / x.length);
       const dur = x.length / 48000;
-      if (rms > THRESH) { st.loud += dur; st.quiet = 0; } else { st.quiet += dur; }
-      if (!st.on && st.loud >= 0.15) st.on = true;
+      if (rms > THRESH) { A.lastVoice = performance.now(); st.loud += dur; st.quiet = 0; } else { st.quiet += dur; }
+      if (!st.on && st.loud >= 0.15) {
+        st.on = true;
+        window.__amadeusActivity?.();
+      }
       if (!st.on && st.quiet > 0.4) st.loud = 0;
       // Garder les 170 ms qui précèdent la voix, y compris les syllabes faibles.
       // Un bruit isolé finit ainsi par sortir du tampon avant la phrase suivante.
@@ -163,11 +166,31 @@
     });
   }
 
+  // Limiter la capture aux pistes vidéo distantes reçues par WebRTC.
+  const remote = new Set();
+  A.frame = () => {
+    const live = [...remote].filter(t => !t.muted && t.readyState === 'live');
+    if (live.length !== 1) return null;
+    const video = [...document.querySelectorAll('video')].find(v =>
+      v.srcObject?.getVideoTracks?.().includes(live[0]) && !v.paused && v.readyState >= 2 && v.videoWidth);
+    if (!video) return null;
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 1152 / video.videoWidth, 720 / video.videoHeight);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.8);
+  };
+
   const RealPC = window.RTCPeerConnection;
   function HookedPC(...args) {
     const pc = new RealPC(...args);
     note('connexion WebRTC créée');
     pc.addEventListener('track', (e) => {
+      if (e.track.kind === 'video') {
+        remote.add(e.track);
+        e.track.addEventListener('ended', () => remote.delete(e.track));
+      }
       if (e.track.kind === 'audio') capture(e.receiver, e.track);
     });
     return pc;

@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -83,7 +83,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Amadeus", docs_url=None, redoc_url=None, lifespan=lifespan)
 if CONFIG.DISCORD:
-    from . import discord_api
+    from . import discord_api, discord_cfg, members
     app.include_router(discord_api.router)
 
 
@@ -169,14 +169,14 @@ def _forget_turn(session_id: str, user: str) -> None:
             del h[-2:]
 
 
-def _retrieve_for(session_id: str, query: str) -> list[dict]:
+def _retrieve_for(session_id: str, query: str, identity: str = "") -> list[dict]:
     # Le profil et l'historique restent disponibles pendant le chargement de
     # l'index. Attendre son verrou peut retarder la première réponse de 20 s.
     if CONFIG.DISCORD and _loading_memory.is_set():
         return []
     history, _ = _session_view(session_id)
     return memory.retrieve_relevant(
-        query, exclude_users={m["content"] for m in history if m["role"] == "user"})
+        query, identity=identity, exclude_users={m["content"] for m in history if m["role"] == "user"})
 
 
 # ------------------------------------------------------------------ chat SSE
@@ -206,10 +206,27 @@ async def chat(body: dict):
         raise HTTPException(400, "mauvais mode de conversation")
     epoch = memory.generation()
     said = message
+    identity, frame, line_limit = "", None, None
+    spontaneous = CONFIG.DISCORD and bool(body.get("spontaneous"))
     if CONFIG.DISCORD:
+        cfg = discord_cfg.load()
+        if spontaneous and not cfg["spontaneous"]:
+            raise HTTPException(409, "Interventions désactivées")
+        frame = body.get("frame")
+        if frame and (not cfg["vision_enabled"] or spontaneous or not isinstance(frame, str)
+                      or len(frame) > 900000 or not re.fullmatch(r"data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}", frame)):
+            raise HTTPException(422, "Capture désactivée ou invalide")
+        line_limit = discord_api.reply_plan(body, cfg)
+        if not spontaneous and not frame and not body.get("missing_frame"):
+            identity = members.key(cfg["guild_id"], body.get("speaker_id"))
+            if identity:
+                session_id += ":" + identity
+
         speaker = (body.get("speaker") or "").strip()[:60]
         if speaker:
             said = f"{speaker}: {message}"
+    transient = CONFIG.DISCORD and (spontaneous or frame or body.get("missing_frame")
+                                    or (body.get("speaker_id") and not identity))
     voice_hint = voice.clean_hint(body.get("voice"))
     filler = body.get("filler") if body.get("filler") in tts.REACTIONS else ""
     replaces = body.get("replaces") if isinstance(body.get("replaces"), str) else ""
@@ -222,11 +239,16 @@ async def chat(body: dict):
         try:
             if replaces:
                 _forget_turn(session_id, replaces)
-            history, profile = await run_in_threadpool(_session_view, session_id)
-            hits = _memory_prefetch.take(session_id, message)
-            timing["memory_prefetched"] = hits is not None
+            history, profile = ([], "") if transient else await run_in_threadpool(_session_view, session_id)
+            # La fiche suffit dans la conversation courante. Recherche vectorielle
+            # uniquement pour rappeler un échange avec ce même compte.
+            recall = identity and re.search(
+                r"souvien|rappell|rappel[eo]|dernière fois|déjà parlé|hier|je t.ai dit|remember|last time",
+                message, re.I)
+            hits = [] if CONFIG.DISCORD and not recall else _memory_prefetch.take(session_id, message)
+            timing["memory_prefetched"] = hits is not None and not CONFIG.DISCORD
             if hits is None:
-                hits = await run_in_threadpool(_retrieve_for, session_id, message)
+                hits = await run_in_threadpool(_retrieve_for, session_id, message, identity)
             else:
                 # cherché avant la fin de la phrase : l'historique a pu avancer depuis
                 seen = {m["content"].strip()[:1000] for m in history if m["role"] == "user"}
@@ -237,23 +259,35 @@ async def chat(body: dict):
             length = "2-3 lines"
             prompt = message
             if CONFIG.DISCORD:
-                persona, length, prompt = discord_api.voice_prompt(persona, said, body)
+                persona = SYSTEM_PROMPT.partition("Example (the user wrote in French)")[0]
+                if frame:
+                    usage["model"] = CONFIG.VISION_MODEL
+                turn = {**body, "context": [], "present": []} if frame else body
+                persona, length, prompt = discord_api.voice_prompt(persona, said, turn, cfg)
+                if identity:
+                    prompt = (await run_in_threadpool(members.hint, identity)) + "\n" + prompt
             # du plus stable au plus variable : l'API réutilise le début commun des requêtes
             messages = [{"role": "system",
                          "content": stable_system(persona, memory.profile_block(profile))}]
             messages += history
             messages.append({"role": "user", "content": with_turn_context(
                 prompt, memory.retrieved_block(hits), voice_hint, filler, tools.now_note())})
-            if llm.current_brain() in llm.STYLE_BOOSTED and _user_language(message) != "Japanese":
+            if frame:
+                messages[-1]["content"] = [{"type": "text", "text": messages[-1]["content"]},
+                                           {"type": "image_url", "image_url": {"url": frame}}]
+            if (not frame and (CONFIG.DISCORD or llm.current_brain() in llm.STYLE_BOOSTED)
+                    and _user_language(message) != "Japanese"):
                 # GPT-OSS oublie la langue des sous-titres au milieu d'un long contexte :
                 # un rappel en toute fin, juste avant sa réponse
                 lang = _user_language(message)
+                if line_limit == 1:
+                    length = "exactly ONE sentence, no preamble"
                 messages.append({"role": "system", "content":
                     f"Reminder: reply as Kurisu, {length}, each `[emotion]<feminine casual Japanese> ||| "
                     f"<same sentence in {lang}>`. The subtitle after ||| MUST be in {lang}."})
 
             parser = LineParser(user_writes_japanese=bool(_KANA_RE.search(message)),
-                                early_phrase=CONFIG.TTS_EARLY_PHRASE,
+                                max_lines=line_limit, early_phrase=CONFIG.TTS_EARLY_PHRASE,
                                 early_min_chars=CONFIG.TTS_EARLY_PHRASE_MIN_CHARS)
             meta_sent = False
             subtitles: list[asyncio.Task] = []   # lignes japonaises à sous-titrer
@@ -276,14 +310,22 @@ async def chat(body: dict):
                     subtitles.remove(t)
                     yield t
 
-            async for delta in stream_chat(messages, usage=usage, tools=True):
-                timing.setdefault("llm_first_token_ms", ms())
-                for s in relay(parser.feed(delta)):
-                    yield s
-                for t in ready_subtitles(False):
-                    i, fr = t.result()
-                    if fr and parser.set_fr(i, fr):
-                        yield _sse("line", {"i": i, "fr": fr})
+            small_talk = CONFIG.DISCORD and re.fullmatch(
+                r"(?:(?:amadeus|kurisu|makise|salut|bonjour|merci|coucou|ça va|tu m.entends|t.es là)[\s,!?….-]*)+",
+                message, re.I)
+            source = (llm.stream_vision(messages) if frame else
+                      stream_chat(messages, usage=usage, tools=not (small_talk or spontaneous)))
+            async with aclosing(source):
+                async for delta in source:
+                    timing.setdefault("llm_first_token_ms", ms())
+                    for s in relay(parser.feed(delta)):
+                        yield s
+                    for t in ready_subtitles(False):
+                        i, fr = t.result()
+                        if fr and parser.set_fr(i, fr):
+                            yield _sse("line", {"i": i, "fr": fr})
+                    if line_limit and len(parser.lines) >= line_limit:
+                        break
             for s in relay(parser.finish()):
                 yield s
             for t in ready_subtitles(True):
@@ -300,17 +342,23 @@ async def chat(body: dict):
 
             emotion = parser.first_emotion or "neutral"
             reply = parser.reply or parser.say_ja
-            if epoch == memory.generation():
+            if not transient and epoch == memory.generation():
                 _remember_turn(session_id, said, parser.formatted() or parser.raw.strip())
             timing["llm_total_ms"] = ms()
             log.info("tour: %s", json.dumps({**timing, **usage}, ensure_ascii=False))
             yield _sse("done", {"reply": reply, "emotion": emotion, "timing": {**timing, **usage}})
 
             # Mémoire en arrière-plan (ne bloque pas la réponse)
-            threading.Thread(target=memory.store_exchange, args=(said, reply, epoch), daemon=True).start()
+            if not transient and (identity or not CONFIG.DISCORD):
+                threading.Thread(target=memory.store_exchange, args=(said, reply, epoch, identity), daemon=True).start()
         except Exception as e:
-            log.exception("Erreur /api/chat")
-            yield _sse("error", {"message": str(e)})
+            if frame:
+                # Ne jamais écrire les données de la capture dans un journal d’erreur.
+                log.warning("Vision indisponible (%s)", type(e).__name__)
+                yield _sse("error", {"message": "Vision indisponible. Vérifie le modèle et la clé du fournisseur principal."})
+            else:
+                log.exception("Erreur /api/chat")
+                yield _sse("error", {"message": str(e)})
 
     return StreamingResponse(
         gen(),

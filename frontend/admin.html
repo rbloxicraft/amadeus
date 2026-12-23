@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet"
     href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" />
-  <link rel="stylesheet" href="/css/admin.css?v=3" />
+  <link rel="stylesheet" href="/css/admin.css?v=4" />
 </head>
 <body>
   <header class="top">
@@ -61,6 +61,14 @@
       <ol id="log"></ol>
     </section>
 
+    <section class="card" id="diagnostic">
+      <div class="section-title"><h2>Temps de réponse</h2><strong id="perf-total">—</strong></div>
+      <p class="note" id="perf-caption">En attente d’une réponse en vocal.</p>
+      <div id="perf-bars"></div>
+      <p class="hint" id="perf-audio"></p>
+      <p class="hint" id="perf-model"></p>
+    </section>
+
     <!-- ───────── Réglages ───────── -->
     <section class="card" id="settings-card">
       <div class="section-title"><h2>Réglages</h2><small id="saved" role="status"></small></div>
@@ -95,8 +103,11 @@
             <small>« Amadeus ? » lance une attente silencieuse. Seule la personne qui l’a appelée peut enchaîner sans répéter son nom.</small>
             <input name="wake_wait_seconds" type="number" min="1" max="120" required />
           </label>
+          <label class="check"><input type="checkbox" name="spontaneous" /> Interventions spontanées</label>
+          <p class="hint">En mode « Quand on l’appelle », elle peut répondre à une question ouverte au groupe après un silence. Elle laisse la priorité aux personnes qui parlent.</p>
+          <label>Pause entre interventions (s) <small>Après sa dernière réponse</small><input type="number" name="spontaneous_delay" min="30" max="1800" required /></label>
           <label>Ville par défaut pour la météo <input name="weather_city" placeholder="ex. Lyon" /></label>
-          <label>Phrases par réponse <input name="max_lines" type="number" min="1" max="4" /></label>
+          <label>Maximum de phrases <small>Une seule pour les échanges courts. Plus de détails si nécessaire.</small><input name="max_lines" type="number" min="1" max="4" /></label>
           <label>Contexte retenu (répliques) <input name="context_lines" type="number" min="0" max="30" /></label>
           <label>Délai de relance (s) <small>Temps pour continuer à lui parler sans répéter son nom.</small> <input name="follow_seconds" type="number" min="0" max="120" /></label>
           <label class="check"><input type="checkbox" name="interruptible" /> L'appeler pendant qu'elle parle la coupe</label>
@@ -191,7 +202,13 @@
         </fieldset>
 
         <fieldset id="stream" hidden>
-          <legend>Diffusion de la scène</legend>
+          <legend>Vision du stream</legend>
+          <label class="check"><input type="checkbox" name="vision_enabled" /> Autoriser l’analyse d’une image sur demande</label>
+          <p class="hint" id="vision-help"></p>
+          <div class="row"><select id="watch-user" aria-label="Partage à analyser"></select>
+            <button type="button" id="watch" disabled>Commenter</button></div>
+          <p class="hint" id="vision-status" role="status"></p>
+          <h3>Diffusion de la scène</h3>
           <label class="check"><input type="checkbox" name="stream_enabled" /> Diffuser l'avatar en rejoignant</label>
           <label>Fond
             <select name="background">
@@ -214,10 +231,27 @@
       </form>
     </section>
 
+    <section class="card" id="people">
+      <div class="section-title"><h2>Mémoire individuelle</h2><button id="refresh-people">Actualiser</button></div>
+      <select id="member" aria-label="Membre du serveur"></select>
+      <p id="member-info" class="note"></p>
+      <fieldset id="member-fields" hidden>
+        <label>Affinité <output id="bond-label" for="bond"></output>
+          <input id="bond" type="range" min="-100" max="100" step="1" /></label>
+        <p class="hint">Une marque de reconnaissance ajoute 2 points par minute au maximum. Une infraction comptée en retire 4. Seul le ton de la réponse change.</p>
+        <label class="stack">Faits retenus <small>Une information par ligne, 12 maximum</small>
+          <textarea id="facts" placeholder="Les préférences exprimées apparaîtront ici."></textarea></label>
+        <label class="stack">Notes personnelles
+          <textarea id="notes" maxlength="800" placeholder="Surnom, projets, centres d’intérêt…"></textarea></label>
+        <div class="row"><button id="save-member" class="primary">Enregistrer la fiche</button>
+          <button id="neutral">Affinité neutre</button></div>
+      </fieldset>
+    </section>
+
     <!-- ───────── Mémoire ───────── -->
     <section class="card" id="memory-card">
       <h2>Sa mémoire du serveur <small id="mem-count"></small></h2>
-      <p class="note">Souvenirs du vocal, séparés de ton profil personnel.</p>
+      <p class="note">Profil partagé du serveur. Les deux boutons d’effacement suppriment aussi toutes les fiches et les affinités Discord.</p>
       <textarea id="memory" spellcheck="false" placeholder="Rien pour l'instant."></textarea>
       <div class="actions">
         <button id="mem-save" class="primary">Enregistrer</button>
@@ -227,6 +261,6 @@
     </section>
   </main>
   <div id="toast" role="status"></div>
-  <script type="module" src="/js/admin.js?v=11"></script>
+  <script type="module" src="/js/admin.js?v=12"></script>
 </body>
 </html>

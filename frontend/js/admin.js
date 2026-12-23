@@ -312,6 +312,16 @@ async function loadBrain() {
 function renderStatus(s) {
   const bot = s.bot_connected;
   status = s.status || {};
+  showPerformance(status);
+  const model = status.performance?.model;
+  $('#perf-model').textContent = !model ? '' : 'Dernière réponse · ' + model +
+    (model !== s.preferred_model && model !== s.vision_model ? ' · relais de ' + s.preferred_model : '');
+  showStreams(s.vision_model);
+  const roster = JSON.stringify([settings?.guild_id, status.members?.map(m => [m.id, m.name])]);
+  if (roster !== rosterKey && !editing) {
+    rosterKey = roster;
+    loadPeople().catch(e => { rosterKey = ''; toast(e.message); });
+  }
   $('#conn').textContent = bot ? (status.connected ? (status.streaming ? 'En vocal · en direct' : 'En vocal') : 'Lancée, hors vocal') : 'Amadeus non lancée';
   $('#conn').className = 'pill ' + (bot ? 'on' : 'off');
   $('#st-user').textContent = status.user || '—';
@@ -400,6 +410,93 @@ $('#say-form').onsubmit = (e) => {
 
 /* ───────── mémoire (séparée du navigateur) ───────── */
 
+const member = $('#member');
+let cards = {}, rosterKey = '', cardGuild = '', editing = false, peopleRequest = 0;
+async function loadPeople() {
+  const request = ++peopleRequest;
+  const data = await api('/api/discord/members');
+  if (request !== peopleRequest) return;
+  cardGuild = data.guild;
+  cards = data.members;
+  for (const person of status?.members || []) {
+    if (cardGuild === settings.guild_id) cards[person.id] = { ...cards[person.id], name: person.name };
+  }
+  const options = Object.entries(cards).map(([id, card]) => [id, card.name + ' · ' + id.slice(-5)]);
+  fillSelect(member, options, cards[member.value] ? member.value : options[0]?.[0], options.length ? null : 'Aucun membre');
+  displayCard();
+}
+function showBond() {
+  const score = Number($('#bond').value);
+  $('#bond-label').textContent = (score > 0 ? '+' : '') + score + ' · ' +
+    (score >= 10 ? 'Complice' : score <= -10 ? 'Réservée' : 'Naturelle');
+}
+function displayCard() {
+  editing = false;
+  const card = cards[member.value];
+  $('#member-fields').hidden = !card;
+  $('#member-info').textContent = card ? (card.turns || 0) + ' échange(s) · ' + member.value : 'Les fiches apparaîtront en vocal.';
+  $('#bond').value = card?.affinity || 0;
+  $('#notes').value = card?.notes || '';
+  $('#facts').value = (card?.facts || []).join('\n');
+  showBond();
+}
+member.onchange = displayCard;
+$('#member-fields').oninput = () => { editing = true; peopleRequest++; showBond(); };
+$('#neutral').onclick = () => { $('#bond').value = 0; $('#member-fields').oninput(); };
+$('#refresh-people').onclick = () => loadPeople().catch(e => toast(e.message));
+$('#save-member').onclick = async () => {
+  const id = member.value;
+  const data = { guild: cardGuild, name: cards[id].name, affinity: Number($('#bond').value),
+    facts: $('#facts').value.split('\n').map(s => s.trim()).filter(Boolean), notes: $('#notes').value.trim() };
+  try {
+    await api('/api/discord/members/' + id, { method: 'PUT', body: JSON.stringify(data) });
+    await loadPeople();
+    toast('Fiche enregistrée.');
+  } catch (e) { toast(e.message); }
+};
+
+function showPerformance(s) {
+  const seconds = ms => (ms / 1000).toFixed(2).replace('.', ',') + ' s';
+  const p = s.performance;
+  const samples = p?.measurements || [];
+  const last = samples.at(-1);
+  $('#perf-total').textContent = last ? seconds(last.total) : '—';
+  $('#perf-caption').textContent = last ? 'Fin de parole → premier son · Moyenne des ' + samples.length +
+    ' dernières réponses ' + seconds(samples.reduce((sum, item) => sum + item.total, 0) / samples.length)
+    : 'En attente d’une réponse en vocal.';
+  $('#perf-audio').textContent = p ? (s.audio?.tracks || 0) + ' pistes · ' + p.queued +
+    ' en attente · ' + p.dropped + ' phrases abandonnées' : '';
+  const bars = $('#perf-bars');
+  bars.replaceChildren();
+  if (!last) return;
+  for (const [k, label] of Object.entries({ wait: 'Silence et file', stt: 'Transcription', brain: 'Réflexion', voice: 'Synthèse' })) {
+    const row = document.createElement('div'), bar = document.createElement('progress'), time = document.createElement('span');
+    bar.max = Math.max(last.total, 1);
+    bar.value = last[k];
+    bar.setAttribute('aria-label', label);
+    time.textContent = seconds(last[k]);
+    row.append(label, bar, time);
+    bars.append(row);
+  }
+}
+
+let streamKey = '';
+function showStreams(model) {
+  const options = (status.members || []).filter(m => m.streaming).map(m => [m.id, m.name]);
+  const sel = $('#watch-user');
+  const key = JSON.stringify(options);
+  if (streamKey !== key) {
+    streamKey = key;
+    fillSelect(sel, options, options.some(([id]) => id === sel.value) ? sel.value : options[0]?.[0],
+      options.length ? null : 'Aucun partage disponible');
+  }
+  $('#vision-help').textContent = 'Avec l’accord du membre, une image et la question sont envoyées à ' +
+    (model || 'ton fournisseur principal') + ' pour une réponse en vocal. Le membre peut dire « Amadeus, regarde mon stream ». Sans vidéo ouverte, l’aperçu Discord peut être décalé.';
+  $('#vision-status').textContent = status.vision || '';
+  $('#watch').disabled = !settings.vision_enabled || !options.length || status.thinking || status.speaking;
+}
+$('#watch').onclick = () => command('watch', { user: $('#watch-user').value });
+
 async function loadMemory() {
   const m = await api('/api/memory');
   $('#memory').value = m.profile || '';
@@ -416,12 +513,13 @@ $('#mem-clean').onclick = async () => {
   try {
     await api('/api/memory?keep_persona=true', { method: 'DELETE' });
     await loadMemory();
+    await loadPeople();
     toast('Échanges oubliés. Personnalité conservée.');
   } catch (e) { toast(e.message); }
 };
 $('#mem-wipe').onclick = async () => {
   if (!confirm('Effacer toute sa mémoire du serveur ? Impossible d\'annuler.')) return;
-  try { await api('/api/memory', { method: 'DELETE' }); await loadMemory(); toast('Mémoire effacée.'); }
+  try { await api('/api/memory', { method: 'DELETE' }); await loadMemory(); await loadPeople(); toast('Mémoire effacée.'); }
   catch (e) { toast(e.message); }
 };
 

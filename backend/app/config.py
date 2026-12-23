@@ -51,6 +51,7 @@ class Config:
     DISCORD = MODE == "discord"
 
     # --- Cerveau principal : n'importe quelle API compatible OpenAI ---
+    VISION_MODEL = _env("VISION_MODEL", "glm-5.3-flash")
     API_KEY = _env_any(("LLM_API_KEY", "GLM_API_KEY"), "")
     BASE_URL = _env_any(("LLM_BASE_URL", "GLM_BASE_URL"), "https://api.z.ai/api/paas/v4")
     MODEL = _env_any(("LLM_MODEL", "GLM_MODEL"), "glm-5.3")

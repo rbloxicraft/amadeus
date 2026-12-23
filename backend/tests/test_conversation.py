@@ -1,0 +1,58 @@
+"""Répliques courtes, mémoire nominative et isolation entre serveurs."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app import members, discord_api
+from app.config import CONFIG
+from app.dialogue import LineParser
+
+
+class Conversation(unittest.TestCase):
+    def test_limit(self):
+        for text, expected in (("Salut !", 1), ("Pourquoi le ciel est bleu ?", 2),
+                               ("Comment ça va ?", 1), ("Explique-moi la gravité", 2)):
+            self.assertEqual(discord_api.reply_plan({"message": text}, {"max_lines": 2}), expected)
+        self.assertEqual(discord_api.reply_plan({"message": "Pourquoi ?", "spontaneous": True}, {"max_lines": 3}), 1)
+
+    def test_incremental(self):
+        parser = LineParser(False, max_lines=1)
+        events = parser.feed("[joy]うん。 |||")
+        self.assertEqual(sum(e["type"] == "say" for e in events), 1)
+        events = parser.feed(" Oui.\n[neutral]またね。 ||| Au revoir.\n") + parser.finish()
+        self.assertNotIn("say", [e["type"] for e in events])
+        self.assertEqual(parser.reply, "Oui.")
+        self.assertNotIn("またね", parser.formatted())
+
+    def test_one_sentence_per_line(self):
+        parser = LineParser(False, max_lines=1)
+        events = parser.feed("[joy]私？ドクペよ。 ||| Moi ? Dr Pepper.") + parser.finish()
+        self.assertEqual([e["ja"] for e in events if e["type"] == "say"], ["ドクペよ。"])
+        self.assertEqual(parser.reply, "Dr Pepper.")
+        self.assertEqual(parser.first_emotion, "joy")
+
+    def test_browser_and_long_replies(self):
+        for limit in (None, 2):
+            parser = LineParser(False, max_lines=limit)
+            parser.feed("[joy]そう。 ||| Oui.\n[neutral]またね。 ||| Au revoir.")
+            parser.finish()
+            self.assertEqual(parser.reply, "Oui.\nAu revoir.")
+
+    def test_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(CONFIG, "DATA_DIR", Path(tmp)):
+            a, b = members.key("1", "123"), members.key("1", "456")
+            self.assertFalse(members.key("1", "ssrc:99"))
+            members.change(a, "Alex", message="Amadeus, j’aime le piano.")
+            members.change(b, "Alex", message="Ma couleur préférée est le bleu.")
+            members.change(a, "Nouveau nom", message="Merci !")
+            members.change(a, "Nouveau nom", message="Merci !")
+            self.assertEqual(members.profiles("1")["123"]["affinity"], 2)
+            self.assertIn("piano", members.hint(a))
+            self.assertNotIn("piano", members.hint(b))
+            self.assertIn("bleu", members.hint(b))
+            self.assertFalse(members.hint(members.key("2", "123")))
+            members.change(a, "Alex", penalty=True)
+            self.assertEqual(members.profiles("1")["123"]["affinity"], -2)
+            members.clear()
+            self.assertEqual(members.profiles("1"), {})

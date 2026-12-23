@@ -12,6 +12,7 @@
 //  à tes risques. Connexion au compte : une fois, à la main, dans la fenêtre Discord.
 // ============================================================
 import 'dotenv/config';
+import { canJoin, latency, previewImage, wantsFrame } from './conversation.mjs';
 import { WakeCalls } from './wake.mjs';
 import { offense, assess, ruleKey } from '../frontend/js/moderation.mjs';
 import { Client } from '@lng2004/discord.js-selfbot-v13';
@@ -57,7 +58,8 @@ let hub = null;
 let page = null;               // la page Discord
 let wantVoice = false;         // être dans le vocal (rejoindre / quitter depuis /admin)
 const client = new Client();   // pseudos, salons, présents ; modération (déconnexion, mute)
-const state = { thinking: false, speaking: false, here: false };   // here : en vocal depuis cette fenêtre
+const measurements = [];
+const state = { thinking: false, speaking: false, here: false, vision: '' };   // here : en vocal depuis cette fenêtre
 
 // ------------------------------------------------------------ backend (hub)
 
@@ -91,13 +93,14 @@ function sendStatus() {
   const ch = state.here && v?.channelId ? g?.channels.cache.get(v.channelId) : null;
   const members = ch
     ? [...g.voiceStates.cache.values()].filter((s) => s.channelId === ch.id && s.id !== client.user?.id)
-      .map((s) => ({ id: s.id, name: s.member?.displayName || s.id }))
+      .map((s) => ({ id: s.id, name: s.member?.displayName || s.id, streaming: !!s.streaming }))
     : [];
   hubSend({
     type: 'status', user: client.user?.globalName || client.user?.username || null,
     guild: ch ? g.name : null, channel: ch?.name || null,
     connected: !!ch, streaming: !!v?.streaming, members, audio: state.audio,
-    thinking: state.thinking, speaking: state.speaking,
+    thinking: state.thinking, speaking: state.speaking, vision: state.vision,
+    performance: { measurements, model: state.model, queued: sttQueue.length, dropped: sttDropped },
     guilds: [...client.guilds.cache.values()].map((gg) => ({
       id: gg.id, name: gg.name,
       voice: [...gg.channels.cache.values()].filter((c) => c.isVoice?.()).map((c) => ({ id: c.id, name: c.name })),
@@ -166,6 +169,7 @@ async function launch() {
   browser.on('disconnected', () => { log('Navigateur fermé : arrêt.'); process.exit(1); });
   page = await browser.newPage();
   await page.setBypassCSP(true);
+  await page.exposeFunction('__amadeusActivity', activity);
   await page.exposeFunction('__amadeusHeard', (user, ssrc, b64, secs) => {
     try { onHeard(user, ssrc, b64, secs); } catch (e) { log('écoute :', e.message); }
   });
@@ -311,6 +315,8 @@ const pending = new Map();
 const recent = [];
 let conversation = 0;
 function clearConversation() {
+  activity();
+  state.vision = '';
   conversation++;
   recent.length = sttQueue.length = 0;
   for (const p of pending.values()) clearTimeout(p.timer);
@@ -360,6 +366,7 @@ let sttRunning = false, sttDropped = 0;
 
 function onHeard(user, ssrc, b64, secs) {
   if (!settings || secs < settings.min_speech_s) return;
+  activity();
   const tEnd = Date.now() - settings.end_silence_s * 1000;   // la page attend ce silence avant d'envoyer
   const tStart = Date.now() - secs * 1000 + 170;              // début de la voix (la page garde 170 ms d'avant)
   const userId = user || `ssrc:${ssrc}`;
@@ -408,7 +415,7 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   const sttDone = Date.now();
   const f = (ms) => (ms / 1000).toFixed(1);
   logConsole(`[stt] ${f(secs * 1000)} s d'audio : attente ${f(t0 - tEnd)} s, Whisper ${f(sttDone - t0)} s, file ${sttQueue.length}`);
-  if (member) await Promise.race([member, sleep(1500)]);
+  if (member) await Promise.race([member, sleep(80)]);
   if (origin !== conversation) return;
   if (text.replace(/[\s.,!?…。、]/g, '').length < 2 || HALLUCINATION.test(text) || repetitive(text)) return;
   const p = pending.get(userId) || { texts: [] };
@@ -417,7 +424,7 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
   clearTimeout(p.timer);
   p.timer = setTimeout(() => {
     pending.delete(userId);
-    heard(userId, p.texts.join(' '), p.start, { end: p.end, stt: p.stt });
+    heard(userId, p.texts.join(' '), p.start, { end: p.end, queued: t0, stt: p.stt });
   }, 40);   // regroupe les bouts transcrits presque ensemble
   pending.set(userId, p);
 }
@@ -425,11 +432,56 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
 const wake = new WakeCalls();
 const busy = () => state.thinking || state.speaking || pumping || queue.length > 0;
 
+let joining = false, joinTimer, lastActivity = 0, lastReply = -Infinity;
+function activity() {
+  lastActivity = Date.now();
+  clearTimeout(joinTimer);
+  if (joining && state.thinking && !state.speaking) interrupt();
+}
+
+function considerJoining(userId, who, text) {
+  const namePending = () => [...wake.waiting.values()].some(t => Date.now() <= t);
+  if (!/^\d+$/.test(userId) || busy() || !canJoin(text, settings, Date.now(), lastReply, namePending())) return;
+  clearTimeout(joinTimer);
+  const heardAt = lastActivity;
+  joinTimer = setTimeout(async () => {
+    if (!settings.spontaneous || settings.reply_mode !== 'name' || !inVoice() || busy() || namePending()
+        || lastActivity !== heardAt || sttRunning || sttQueue.length || pending.size
+        || guild()?.voiceStates.cache.get(userId)?.channelId !== settings.voice_channel_id) return;
+    const silent = await page.evaluate(() => performance.now() - window.__amadeus.lastVoice >= 1500).catch(() => false);
+    if (!silent || busy() || !settings.spontaneous || lastActivity !== heardAt || !inVoice() || namePending()) return;
+    if (recent.at(-1) === `${who}: ${text}`) recent.pop();
+    adminLog('info', null, 'Intervention spontanée');
+    await reply(userId, who, text, null, { spontaneous: true }).catch(replyFailed);
+  }, 1600);
+}
+
+async function streamFrame(id) {
+  const g = guild();
+  const voice = g?.voiceStates.cache.get(id);
+  const valid = () => settings.vision_enabled && state.here && inVoice() && g === guild()
+    && id !== client.user?.id && g?.voiceStates.cache.get(id)?.channelId === settings.voice_channel_id
+    && g?.voiceStates.cache.get(id)?.streaming;
+  if (!voice || !valid()) return null;
+  const peers = [...g.voiceStates.cache.values()].filter(s => s.channelId === voice.channelId && s.id !== client.user?.id);
+  let frame = null;
+  if (peers.filter(s => s.streaming).length === 1 && !peers.some(s => s.selfVideo)) {
+    frame = await page.evaluate(() => window.__amadeus?.frame()).catch(() => null);
+  }
+  const live = !!frame;
+  if (!frame) frame = await Promise.race([previewImage(voice).catch(() => null), sleep(3500).then(() => null)]);
+  if (!frame || frame.length > 900000 || !valid()) return null;
+  state.vision = (live ? 'Image en direct' : 'Aperçu Discord, décalage possible') + ' · ' + nameOf(id);
+  adminLog('info', null, state.vision);
+  return frame;
+}
+
 /* « Suite de conversation » : la personne à qui elle répond peut continuer sans la nommer,
    aussi longtemps qu'elle enchaîne. Compte : avoir COMMENCÉ à parler (tStart) dans le délai
    après la fin de la voix d'Amadeus (fin de phrase et transcription non décomptées). Ce
    qu'elle dit pendant qu'Amadeus lui répond encore est gardé et traité juste après. */
 function heard(userId, text, tStart, timing) {
+  clearTimeout(joinTimer);
   const who = nameOf(userId);
   const { named, wait, continuation } = wake.hear(userId, text, tStart, timing.end, settings);
   const isOwner = settings.owner_id && userId === settings.owner_id;
@@ -461,7 +513,11 @@ function heard(userId, text, tStart, timing) {
       return;
     } else { remember(`${who}: ${text}`); return; }
   }
-  if (!answer) { remember(`${who}: ${text}`); return; }
+  if (!answer) {
+    remember(`${who}: ${text}`);
+    if (settings.spontaneous && !offense(text, settings, false)) considerJoining(userId, who, text);
+    return;
+  }
   follow = { userId, until: 0 };
   reply(userId, who, text, timing).catch(replyFailed);
 }
@@ -522,6 +578,10 @@ async function recordOffense(userId, who, why, count) {
       result = 'Seuil atteint sans sanction';
     }
     rules.set(userId, next);
+    fetch(`${API}/api/discord/penalty`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: userId, name: who, guild: settings.guild_id }),
+    }).catch(e => log('affinité', e.message));
     adminLog('moderation', who, result + ' · ' + reason);
     if (action) log('Modération', who, result, reason);
   } finally {
@@ -563,6 +623,8 @@ const queue = [];
 let pumping = false;
 
 function interrupt() {
+  clearTimeout(joinTimer);
+  joining = false;
   turn++;
   deferred = null;
   chatAbort?.abort();
@@ -575,18 +637,31 @@ function interrupt() {
   state.thinking = false;
 }
 
-async function reply(userId, who, text, timing) {
+async function reply(userId, who, text, timing, { spontaneous = false, watch = '' } = {}) {
+  clearTimeout(joinTimer);
   const my = ++turn;
+  joining = spontaneous;
+  if (spontaneous) follow = { userId: null, until: 0 };
+  lastReply = Date.now();
   state.thinking = true;
   sendStatus();
   const context = settings.context_lines > 0 ? recent.slice(-settings.context_lines) : [];
   if (Math.random() < 0.5) hubSend({ type: 'divergence' });
   chatAbort = new AbortController();
+  const visual = !spontaneous && (watch || (timing && wantsFrame(text)));
+  const frame = visual && settings.vision_enabled ? await streamFrame(watch || userId) : null;
+  if (my !== turn) return;
+  if (visual && !frame) {
+    state.vision = settings.vision_enabled ? 'Partage indisponible' : 'Vision désactivée';
+    adminLog('info', null, state.vision);
+    if (watch) { state.thinking = false; sendStatus(); return; }
+  }
   const r = await fetch(`${API}/api/chat`, {
     method: 'POST', signal: chatAbort.signal, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       message: text, session_id: `discord:${settings.voice_channel_id || 'x'}`, mode: 'discord',
-      speaker: who, context, present: knownNames().brain,
+      speaker: who, speaker_id: userId, context, present: knownNames().brain,
+      spontaneous, frame, missing_frame: !!visual && !frame,
     }),
   });
   if (!r.ok || !r.body) throw new Error(`chat ${r.status}`);
@@ -616,11 +691,14 @@ async function reply(userId, who, text, timing) {
         if (it && d.fr) { it.fr = d.fr; if (it === current) showSubtitle(it); }
       } else if (ev === 'done') {
         state.thinking = false;
+        state.model = d.timing?.model;
         adminLog('said', 'Amadeus', d.reply);
-        follow.userId = userId;
+        if (!spontaneous) follow.userId = userId;
       } else if (ev === 'error') throw new Error(d.message);
     }
   }
+  if (my !== turn) return;
+  joining = false;
   state.thinking = false;
   sendStatus();
   flushDeferred();
@@ -727,6 +805,9 @@ async function pump() {
             t0 = start;
             const timing = it.timing;
             if (timing) {
+              measurements.push(latency(timing, t0));
+              if (measurements.length > 20) measurements.shift();
+              sendStatus();
               const f = (t) => ((t - timing.end) / 1000).toFixed(1);
               log(`délais depuis la fin de la phrase : texte reconnu ${f(timing.stt)} s, 1re phrase du cerveau ${f(timing.say)} s, 1er son ${f(t0)} s`);
             }
@@ -778,6 +859,12 @@ function onSettings(s) {
     strikes = new Map();
     toAmadeus.clear();
   }
+  if (!s.spontaneous) {
+    clearTimeout(joinTimer);
+    if (joining) interrupt();
+  }
+  if (!s.vision_enabled) state.vision = '';
+  if (before && s.spontaneous_delay !== before.spontaneous_delay) clearTimeout(joinTimer);
   settings = s;
   page?.evaluate((v) => { if (window.__amadeus) window.__amadeus.endSilence = v; }, s.end_silence_s).catch(() => {});
   if (moved && wantVoice) {
@@ -790,9 +877,12 @@ async function onCommand(m) {
   else if (m.action === 'leave') { wantVoice = false; await leaveVoice(); }
   else if (m.action === 'stop') interrupt();
   else if (m.action === 'forget') { clearConversation(); interrupt(); }
+  else if (m.action === 'watch' && settings.vision_enabled && !busy()) {
+    await reply('dashboard', 'Moi', 'Décris brièvement ce que tu vois sur le stream.', null, { watch: m.user }).catch(replyFailed);
+  }
   else if (m.action === 'say' && m.text) {
     if (busy()) interrupt();
-    await reply(settings.owner_id || 'owner', settings.owner_name || 'Moi', m.text).catch(replyFailed);
+    await reply('dashboard', settings.owner_name || 'Moi', m.text).catch(replyFailed);
   }
 }
 

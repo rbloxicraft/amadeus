@@ -25,7 +25,17 @@ main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(545px, 6fr); 
 .card { background: var(--panel); border: 1px solid var(--line); padding: 18px 20px; min-width: 0; }
 .card.wide { grid-column: 1 / -1; }
 #settings-card { grid-row: 2 / span 3; grid-column: 2; }
-#memory-card { grid-column: 1; }
+#memory-card, #people, #diagnostic { grid-column: 1; }
+#people textarea { min-height: 82px; }
+#member { width: 100%; }
+#member-info, #perf-audio { margin-top: 10px; }
+#bond-label { grid-column: 1; color: var(--amber); font-size: 13px; }
+#perf-total { font: 600 22px var(--ui); color: var(--green); }
+#perf-bars { display: grid; gap: 7px; }
+#perf-bars div { display: grid; grid-template-columns: 102px 1fr 62px; align-items: center; gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+#perf-bars span { text-align: right; }
+#perf-bars progress { width: 100%; height: 9px; accent-color: var(--amber); }
+#people .row, #stream .row { flex-wrap: wrap; }
 @media (max-width: 1000px) { main { grid-template-columns: 1fr; } #settings-card { grid-area: 2 / 1; } }
 
 .status-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 40%); gap: 24px; }
