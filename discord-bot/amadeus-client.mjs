@@ -377,7 +377,6 @@ function clearConversation() {
   recent.length = sttQueue.length = 0;
   preview = null;
   wake.clear();
-  toAmadeus.clear();
   follow = { userId: null, until: 0 };
   deferred = null;
 }
@@ -641,15 +640,12 @@ try { mutes = JSON.parse(readFileSync(MUTESFILE, 'utf8')); } catch { /* aucun mu
 const saveMutes = () => { try { writeFileSync(MUTESFILE, JSON.stringify(mutes)); } catch { /* facultatif */ } };
 
 /* chaque phrase adressée à Amadeus est jugée à part (même si elle n'y répond pas) */
-const toAmadeus = new Map();   // userId → ses dernières phrases adressées à Amadeus
 function checkInsult(userId, who, text) {
   const origin = conversation;
   const rules = strikes;
-  const before = toAmadeus.get(userId) || [];
-  toAmadeus.set(userId, [...before, text].slice(-3));
   fetch(`${API}/api/moderate`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ speaker: who, message: text, before }),
+    body: JSON.stringify({ speaker: who, message: text }),
   })
     .then((r) => r.json())
     .then((d) => (d.insult && rules === strikes && origin === conversation ? recordOffense(userId, who, 'insulte envers Amadeus', 1) : null))
@@ -979,7 +975,6 @@ function onSettings(s) {
   if (s.context_lines === 0) recent.length = 0;
   if (before && ruleKey(before) !== ruleKey(s)) {
     strikes = new Map();
-    toAmadeus.clear();
   }
   if (!s.spontaneous) {
     clearTimeout(joinTimer);

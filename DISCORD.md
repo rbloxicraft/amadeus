@@ -139,8 +139,10 @@ proches déclenchent trop de faux positifs.
 - **Une fois par phrase** compte une seule infraction, même en cas de répétition.
   **Chaque occurrence** compte chaque répétition. Une expression composée prend
   le dessus sur les mots qu’elle contient.
-- **Insultes envers Amadeus** ajoute une infraction au même compteur si le modèle
-  détecte une insulte qui lui est adressée et qu’aucun mot interdit n’a déjà compté.
+- **Insultes envers Amadeus** ne compte une infraction que si la phrase contient
+  une expression injurieuse reconnue et que le modèle confirme qu’elle vise Amadeus
+  en citant les mots exacts. Les phrases précédentes ne servent pas à sanctionner
+  la suivante. Ce filtre prudent peut laisser passer des insultes inhabituelles.
 - **Compter les piques envers Amadeus** est une option indépendante, désactivée
   par défaut. Les formules directes comme « Amadeus, t’es nulle » ou « tu sers à
   rien » comptent une fois quand on l’appelle ou qu’on poursuit sa conversation.

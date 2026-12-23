@@ -35,7 +35,7 @@ from . import llm
 from .llm import complete, is_configured, stream_chat
 from .persona import (BOOT_GREETING_PROMPT, FIRST_BOOT_GREETING, JA_TRANSLATE_PROMPT,
                       EMOTIONS, STYLE_BOOST, SUBTITLE_TRANSLATE_PROMPT, SYSTEM_PROMPT,
-                      stable_system, with_turn_context)
+                      lab_reference, stable_system, with_turn_context)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("amadeus")
@@ -279,7 +279,8 @@ async def chat(body: dict):
                 prompt += "\n\nWeather data from Open-Meteo for this question: " + forecast
                 timing["weather_ms"] = ms()
             messages.append({"role": "user", "content": with_turn_context(
-                prompt, memory.retrieved_block(hits), voice_hint, filler, tools.now_note())})
+                prompt, memory.retrieved_block(hits), voice_hint, filler, tools.now_note(),
+                reference=lab_reference(message))})
             if frame:
                 messages[-1]["content"] = [{"type": "text", "text": messages[-1]["content"]},
                                            {"type": "image_url", "image_url": {"url": frame}}]

@@ -4,12 +4,21 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import members, discord_api, tools
+from app import members, discord_api, tools, persona
 from app.config import CONFIG
 from app.dialogue import LineParser
 
 
 class Conversation(unittest.TestCase):
+    def test_gel_banana_reference(self):
+        for text in ("T'as envie de déguster une banane gelée avec moi Amadeus ?",
+                     "La gel banane verte", "La gel-banane", "La banane dans le micro-ondes",
+                     "Elle retourne sur le régime de bananes", "Gelbana", "ゲルバナ"):
+            self.assertIn("PhoneWave", persona.lab_reference(text), text)
+        for text in ("Une recette de smoothie à la banane gelée ?", "Je mange une banane",
+                     "Tu préfères le thé ?", "Une glace à la banane verte"):
+            self.assertEqual(persona.lab_reference(text), "", text)
+
     def test_direct_weather_questions(self):
         self.assertEqual(tools.weather_city("Amadeus, quel temps fait-il à Paris ?"), "Paris")
         self.assertEqual(tools.weather_city("Il fait quel temps à Lyon demain ?"), "Lyon")

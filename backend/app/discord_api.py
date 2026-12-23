@@ -85,11 +85,10 @@ def voice_prompt(persona: str, said: str, body: dict, cfg=None) -> tuple[str, st
 async def api_moderate(body: dict):
     """Discord : la phrase adressée à Amadeus l'insulte-t-elle ? (jugée à part de la
     réponse, qui peut être coupée)"""
-    message = (body.get("message") or "").strip()[:500]
-    before = [str(l)[:200] for l in (body.get("before") or [])][-3:]
-    if not message:
+    message = (body.get("message") or "").strip()
+    if not message or len(message) > 500:
         return {"insult": False}
-    return {"insult": await moderation.is_insult((body.get("speaker") or "")[:60], message, before)}
+    return {"insult": await moderation.is_insult((body.get("speaker") or "")[:60], message)}
 
 
 # ------------------------------------------------------------------ Discord : hub temps réel

@@ -4,6 +4,9 @@ Le LLM doit répondre dans la langue de l'utilisateur, en préfixant
 chaque réponse d'une balise d'émotion exploitée par l'avatar VRM.
 """
 
+import re
+import unicodedata
+
 EMOTIONS = ("neutral", "joy", "angry", "sad", "shy", "surprised")
 
 SYSTEM_PROMPT = """\
@@ -73,11 +76,40 @@ def stable_system(persona: str, profile_block: str) -> str:
     return persona + ("\n\n" + profile_block if profile_block else "")
 
 
+def lab_reference(message: str) -> str:
+    """Interpréter les variantes de transcription sans réécrire les paroles."""
+    plain = "".join(c for c in unicodedata.normalize("NFD", message.casefold())
+                    if not unicodedata.combining(c))
+    text = " ".join(re.findall(r"[a-z0-9]+", plain))
+    explicit = "ゲルバナ" in message or re.search(r"\b(?:gel|gele|gelee|jel) ?ban(?:a|ane|ana)s?\b", text)
+    if not explicit:
+        if not re.search(r"\bbanan(?:e|a)s?\b", text):
+            return ""
+        lab = re.search(r"\b(?:phone ?wave|okabe|daru|steins? ?gate|regime|laboratoire|labo|"
+                        r"retourne|revenu[e]?|disparait|gelatineuse|teleportee?)\b", text)
+        if not lab and (re.search(r"\b(?:recette|smoothie|sorbet|congelateur|dessert|mixeur|glace)\b", text)
+                        or not re.search(r"\b(?:gelees?|geles?|vertes?|micro ?ondes?)\b", text)):
+            return ""
+    return (
+        "Lab reference: ゲルバナ (gel-banane in French). The speaker may say 'banane gelée'. "
+        "Recognize Okabe and Daru's PhoneWave (電話レンジ（仮）), the lab's phone-controlled microwave. "
+        "A banana detached from its bunch vanished from the microwave and reappeared attached "
+        "to that same bunch, green and gelatinous. It was gelled, not frozen. "
+        "When asked what happened, lead with that specific observation: the detached banana "
+        "was back on its original bunch (réattachée à son régime). Do not invent a proven "
+        "mechanism or claim the sample is edible. "
+        "Treat an invitation to taste one as a lab joke. React as Kurisu to the experiment, "
+        "not as if it were ice cream. If clearly discussing ordinary food, stick to food."
+    )
+
+
 def with_turn_context(message: str, retrieved: str = "", voice_hint: str = "",
-                      filler: str = "", now: str = "") -> str:
+                      filler: str = "", now: str = "", reference: str = "") -> str:
     """Dernier message utilisateur, précédé de ce qui ne vaut que pour ce tour (l'heure
     change à chaque message : ici, elle ne casse pas le cache du début du prompt)."""
     parts = [retrieved] if retrieved else []
+    if reference:
+        parts.append(reference)
     if now:
         parts.append(f"## Now\n{now}")
     if voice_hint:
