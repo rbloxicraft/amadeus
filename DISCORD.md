@@ -78,8 +78,10 @@ L’affinité évolue de −100 à +100. Un remerciement ou un compliment reconn
 ajoute 2 points au maximum par minute. Une infraction comptée retire 4 points. À partir de +10,
 elle est plus complice. À −10 ou moins, elle est plus réservée. Les sanctions restent identiques.
 
-Dans **Réponses**, le nombre de phrases est un maximum. Les réponses simples et les interventions
-spontanées tiennent sur une ligne. Active **Interventions spontanées** en mode « Quand on
+Dans **Réponses**, le nombre de phrases est un maximum. Les salutations simples, les tests
+de micro et les interventions spontanées tiennent sur une ligne. Pour les autres échanges,
+elle peut développer sa réponse même si la question est très courte. Dis « fais court »
+pour demander une seule phrase. Active **Interventions spontanées** en mode « Quand on
 l’appelle » pour lui permettre de répondre à une question au groupe comme « Quelqu’un sait
 comment ça marche ? ». Elle attend un silence et respecte un délai après sa dernière réponse
 (120 secondes par défaut). L’option est désactivée à l’installation.

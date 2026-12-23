@@ -10,17 +10,27 @@ from starlette.concurrency import run_in_threadpool
 
 from . import discord_cfg, llm, members, moderation, stt, whisper_choices
 from .config import CONFIG
-from .persona import DISCORD_ADDENDUM
+from .persona import DISCORD_ADDENDUM, DISCORD_EXAMPLES
 
 router = APIRouter()
 
 
+# Un message court peut être une vraie invitation à discuter (« Et toi ? »).
+# Réserver la limite stricte aux formules qui se suffisent à elles-mêmes.
+_BRIEF = re.compile(
+    r"\b(?:amadeus|amadéus|kurisu|makise|salut|bonjour|bonsoir|coucou|hey|hello|hi|"
+    r"merci(?: beaucoup)?|thanks|ok|d accord|bonne nuit|à bientôt|au revoir|"
+    r"(?:comment )?(?:ça|ca) va|tu vas bien|tu m entends(?: bien)?|t es là|tu es là|allo|allô)"
+    r"(?: |$)")
+_SHORT_REQUEST = re.compile(r"\b(?:en (?:une(?: seule)?|1) phrase|fais court|réponds? (?:brièvement|juste par oui ou non)|in one sentence)\b")
+
+
 def reply_plan(body, cfg):
-    text = (body.get("message") or "").casefold()
-    brief = (body.get("spontaneous") or
-             not re.search(r"\b(?:explique|pourquoi|comment (?:faire|fonctionne|ça marche)|compare|détaille|développe|raconte|résume|différence|étapes|exemples|explain|why|describe)\b", text)
-             and len(text.split()) <= 12 and text.count("?") <= 1)
-    return 1 if brief else max(1, min(4, cfg["max_lines"]))
+    """Nombre de répliques autorisées, jamais un quota à remplir."""
+    text = re.sub(r"[^\w]+", " ", (body.get("message") or "").casefold()).strip()
+    if body.get("spontaneous") or _SHORT_REQUEST.search(text) or not _BRIEF.sub("", text):
+        return 1
+    return max(1, min(4, cfg["max_lines"]))
 
 
 def voice_prompt(persona: str, said: str, body: dict, cfg=None) -> tuple[str, str, str]:
@@ -29,9 +39,12 @@ def voice_prompt(persona: str, said: str, body: dict, cfg=None) -> tuple[str, st
     limit = reply_plan(body, cfg)
     persona += DISCORD_ADDENDUM.format(max_lines=limit)
     if limit == 1:
-        persona += ("\nOne sentence total. Give the substance immediately, in about 5-15 spoken words. "
-                    "No echo of the question, greeting plus question, or reaction before the answer. "
-                    "Keep your wit in the wording. Use one terminal punctuation mark per language.\n")
+        length = "one expressive sentence"
+    else:
+        length = (f"up to {limit} lines. One for a straightforward fact. For opinions, teasing, "
+                  "personal news and explanations, let a second line add your own perspective. "
+                  "React as a friend, skip unsolicited advice")
+        persona += DISCORD_EXAMPLES
     if cfg["ban_words"]:
         persona += ("\nBanned words on this server — never say them, in any spelling: "
                     + ", ".join(cfg["ban_words"]) + ".")
@@ -52,7 +65,7 @@ def voice_prompt(persona: str, said: str, body: dict, cfg=None) -> tuple[str, st
     elif body.get("missing_frame"):
         parts.append("You cannot see a stream right now. Say so briefly, without guessing.")
     parts.append(f"[speech-to-text] {said}")
-    return persona, f"at most {limit} line(s)", "\n\n".join(parts)
+    return persona, length, "\n\n".join(parts)
 
 
 @router.post("/api/moderate")

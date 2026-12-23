@@ -280,8 +280,6 @@ async def chat(body: dict):
                 # GPT-OSS oublie la langue des sous-titres au milieu d'un long contexte :
                 # un rappel en toute fin, juste avant sa réponse
                 lang = _user_language(message)
-                if line_limit == 1:
-                    length = "exactly ONE sentence, no preamble"
                 messages.append({"role": "system", "content":
                     f"Reminder: reply as Kurisu, {length}, each `[emotion]<feminine casual Japanese> ||| "
                     f"<same sentence in {lang}>`. The subtitle after ||| MUST be in {lang}."})

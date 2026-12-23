@@ -16,6 +16,19 @@ class Conversation(unittest.TestCase):
             self.assertEqual(discord_api.reply_plan({"message": text}, {"max_lines": 2}), expected)
         self.assertEqual(discord_api.reply_plan({"message": "Pourquoi ?", "spontaneous": True}, {"max_lines": 3}), 1)
 
+    def test_short_questions_are_not_cut_off(self):
+        for text in ("Et toi ?", "Tu m’as manqué.", "T’en penses quoi ?", "Tu te souviens de moi ?",
+                     "Pourquoi ?", "Christina !", "Salut, j’ai eu mon diplôme !", "Ça va et toi ?"):
+            with self.subTest(text=text):
+                self.assertEqual(discord_api.reply_plan({"message": text}, {"max_lines": 3}), 3)
+                self.assertEqual(discord_api.reply_plan({"message": text}, {"max_lines": 1}), 1)
+
+    def test_brief_exchanges(self):
+        for text in ("Merci beaucoup !", "Salut, Amadeus !", "Tu m’entends bien ?", "Ça va ?",
+                     "Explique-moi ça en une phrase", "Fais court, tu en penses quoi ?"):
+            with self.subTest(text=text):
+                self.assertEqual(discord_api.reply_plan({"message": text}, {"max_lines": 4}), 1)
+
     def test_incremental(self):
         parser = LineParser(False, max_lines=1)
         events = parser.feed("[joy]うん。 |||")

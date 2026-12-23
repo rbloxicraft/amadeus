@@ -156,9 +156,12 @@ class Modes(unittest.TestCase):
             with patch.object(memory, "store_exchange"):
                 for who, game, other in (("1", "Mario", "Sonic"), ("2", "Sonic", "Mario")):
                     r = client.post("/api/chat", json={**body, "speaker_id": who})
-                    self.assertEqual(r.text.count("event: say"), 1)
+                    self.assertEqual(r.text.count("event: say"), 2)
                     self.assertIn(game, seen[-1])
                     self.assertNotIn(other, seen[-1])
+                greeting = client.post("/api/chat", json={**body, "message": "Salut, Amadeus !"})
+                self.assertEqual(greeting.text.count("event: say"), 1)
+                self.assertNotIn("Non.", greeting.text)
                 client.post("/api/chat", json={**body, "frame": frame, "context": ["SECRET"]})
                 self.assertIn(frame, seen[-1])
                 self.assertNotIn("SECRET", seen[-1])
