@@ -208,6 +208,7 @@ async def chat(body: dict):
     said = message
     identity, frame, line_limit = "", None, None
     spontaneous = CONFIG.DISCORD and bool(body.get("spontaneous"))
+    check_address = CONFIG.DISCORD and body.get("check_address") is True and not spontaneous and not body.get("frame")
     if CONFIG.DISCORD:
         cfg = discord_cfg.load()
         if spontaneous and not cfg["spontaneous"]:
@@ -284,6 +285,9 @@ async def chat(body: dict):
                     f"Reminder: reply as Kurisu, {length}, each `[emotion]<feminine casual Japanese> ||| "
                     f"<same sentence in {lang}>`. The subtitle after ||| MUST be in {lang}."})
 
+            if check_address:
+                messages.append({"role": "system", "content": discord_api.ADDRESS_CHECK})
+
             parser = LineParser(user_writes_japanese=bool(_KANA_RE.search(message)),
                                 max_lines=line_limit, early_phrase=CONFIG.TTS_EARLY_PHRASE,
                                 early_min_chars=CONFIG.TTS_EARLY_PHRASE_MIN_CHARS)
@@ -316,6 +320,12 @@ async def chat(body: dict):
             async with aclosing(source):
                 async for delta in source:
                     timing.setdefault("llm_first_token_ms", ms())
+                    # [PASS] peut arriver en plusieurs fragments. Le parser attend la
+                    # fermeture de la balise avant d'émettre la moindre voix.
+                    if check_address and not parser.lines and re.match(
+                            r"^\s*(?:\[\w+\]\s*)?\[PASS\]", parser.raw + delta, re.I):
+                        yield _sse("skip", {})
+                        return
                     for s in relay(parser.feed(delta)):
                         yield s
                     for t in ready_subtitles(False):

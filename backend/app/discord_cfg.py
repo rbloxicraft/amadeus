@@ -19,7 +19,7 @@ DEFAULTS = {
     "reply_mode": "name",
     "wake_words": ["amadeus", "kurisu", "makise", "christina"],
     "wake_wait_seconds": 10,
-    "follow_seconds": 8,           # après sa réponse, la même personne peut enchaîner UNE fois sans la nommer
+    "follow_seconds": 8,           # fenêtre de relance par personne, 0 pour la désactiver
     "owner_id": "",                # ton compte Discord (mode "owner" + priorité)
     "owner_name": "",
     "ignore_ids": [],              # personnes qu'elle n'écoute jamais
@@ -69,7 +69,7 @@ _ACTIONS = ("log", "disconnect", "mute")
 _CHOICES = {"strike_action": _ACTIONS, "repeat_action": (*_ACTIONS, "off"),
             "ban_count": ("phrase", "occurrence")}
 _LIMITS = {"spontaneous_delay": (30, 1800), "max_lines": (1, 4), "context_lines": (0, 30),
-           "wake_wait_seconds": (1, 120), "strike_limit": (1, 100), "repeat_limit": (1, 100),
+           "wake_wait_seconds": (1, 120), "follow_seconds": (0, 120), "strike_limit": (1, 100), "repeat_limit": (1, 100),
            "strike_window_s": (1, 86400), "repeat_window_s": (1, 86400),
            "strike_mute_s": (10, 3600), "mute_seconds": (10, 3600)}
 

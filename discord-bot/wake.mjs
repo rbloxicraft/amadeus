@@ -1,13 +1,13 @@
 import { norm, phonWords, soundsLike } from '../frontend/js/moderation.mjs';
 
 function calls(text, wakeWords) {
-  const t = norm(text);
-  const compact = t.replace(/ /g, '');
+  const phrase = norm(text).trim();
+  const tokens = phrase.split(/ +/);
   const words = phonWords(text);
   return wakeWords.some((w) => {
     const n = norm(w).trim();
     if (!n) return false;
-    if (t.includes(n) || compact.includes(n.replace(/ /g, ''))) return true;
+    if ((' ' + phrase + ' ').includes(' ' + n + ' ') || soundsLike(tokens, n.replace(/ /g, ''))) return true;
     const p = phonWords(n).join('');
     return p.length >= 5 && soundsLike(words, p);
   });
@@ -32,10 +32,71 @@ function onlyNames(text, names) {
   return reached.has(tokens.length);
 }
 
+const clean = text => norm(text).trim();
+const intro = /^(?:(?:eh|hey|he|oh|salut|coucou|bonjour|bon|bah|dis moi|dis|au fait|sinon|et toi|et|mais|non|oui|ouais|attends) )+/;
+const aside = /\b(?:pas a toi|pas pour toi|pas toi amadeus|je (?:ne )?te (?:parle|parlais) pas|je (?:ne )?(?:parle|parlais) pas a toi|c est pas a toi que je parle|i wasn t talking to you)\b/;
+const group = /^(?:les gars|les mecs|les filles|tout le monde|la team|vous|quelqu un|a votre avis|les amis)\b/;
+
+// Les surnoms « Max = Maxime_42 » désignent une personne. Les autres mots
+// configurés pour Whisper (jeux, lieux, etc.) ne sont pas des interlocuteurs.
+export function otherNames(people, speaker, hints) {
+  const others = new Set(), self = new Set();
+  for (const { id, names } of people) {
+    for (const name of names.filter(Boolean)) {
+      const target = id === speaker ? self : others;
+      const full = clean(name.replace(/\(.*?\)|\[.*?\]/g, ' '));
+      if (full.length < 2) continue;
+      target.add(full);
+      const short = full.split(' ')[0].replace(/\d+$/, '');
+      if (short.length >= 3 && !/^(?:les|the|une|mon|toi|moi|qui|pas)$/.test(short)) target.add(short);
+    }
+  }
+  for (const hint of hints || []) {
+    const [alias, target] = hint.split('=').map(clean);
+    if (target && alias.length >= 2 && !self.has(target)) others.add(alias);
+  }
+  return [...others].filter(n => !self.has(n));
+}
+
+function redirected(text, names, others, called) {
+  const phrase = clean(text);
+  const start = phrase.replace(intro, '');
+  if (aside.test(phrase)) return 'other';
+  if (/^(?:tu sais si |est ce qu |tu crois qu |t as vu )?elle (?:nous |vous |m |t |l )?(?:entend|ecoute|comprend|repond|a dit|a repondu|va repondre)\b/.test(start)) return 'mention';
+  const aliases = names.map(clean).filter(Boolean);
+  for (const name of aliases) {
+    if (start.startsWith(name + ' ')) {
+      const rest = start.slice(name.length + 1);
+      // « Amadeus elle a dit quoi ? » et « Amadeus, tu en penses quoi de Max ? »
+      return /^(?:elle (?:a dit|a repondu|dit|repond|parle|comprend|entend|est en train)|a dit|a repondu|vient de|est en train de)\b/.test(rest) ? 'mention' : '';
+    }
+  }
+  for (const name of others) {
+    if (aliases.includes(name)) continue;
+    if (start === name || start.startsWith(name + ' ')) return 'other';
+    if (start === 'je parle a ' + name || start === 'je parlais a ' + name) return 'other';
+    if (phrase.endsWith(' ' + name)) {
+      const before = phrase.slice(0, -name.length - 1);
+      // « Tu en penses quoi de Max ? » parle de Max, « Tu viens Max ? » lui parle.
+      if (!/\b(?:a|de|du|avec|pour|sur|chez|sans|par|comme|que|et|connais|vu|voir|appeler|aimes|est|c est|penses de)$/.test(before)) return 'other';
+    }
+    if ((' ' + phrase + ' ').includes(' ' + name + ' tu ')) return 'other';
+  }
+  if (called) {
+    for (const name of aliases) {
+      const pos = (' ' + phrase + ' ').indexOf(' ' + name + ' ');
+      if (pos < 0) continue;
+      const before = phrase.slice(0, pos).trim();
+      if (/\b(?:a|de|d|avec|sur|pour|que|qu|ecoute|dit|parle a|appelle|connais|entendu)$/.test(before)) return 'mention';
+    }
+  } else if (group.test(start)) return 'group';
+  return '';
+}
+
 export class WakeCalls {
   waiting = new Map();
 
-  hear(id, text, start, end, settings) {
+  hear(id, text, start, end, settings, others = []) {
     const { wake_words: names, wake_wait_seconds: wait = 10 } = settings;
     const named = calls(text, names);
     const until = this.waiting.get(id);
@@ -47,7 +108,9 @@ export class WakeCalls {
       }
       return { wait: true, named: false };
     }
-    return { wait: false, named: named || start <= until, continuation: start <= until };
+    const away = redirected(text, names, others, named);
+    if (away) return { wait: false, named: false, continuation: false, away };
+    return { wait: false, named: named || start <= until, continuation: !named && start <= until };
   }
 
   clear() { this.waiting.clear(); }

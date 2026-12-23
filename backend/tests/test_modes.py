@@ -52,7 +52,7 @@ class Modes(unittest.TestCase):
             self.assertFalse(original["moderate_jabs"])
             self.assertEqual(original["strike_limit"], 2)
             self.assertEqual(original["repeat_action"], "mute")
-            for bad in ({"strike_limit": 0}, {"repeat_limit": 1.5}, {"repeat_window_s": -1},
+            for bad in ({"follow_seconds": -1}, {"follow_seconds": 121}, {"strike_limit": 0}, {"repeat_limit": 1.5}, {"repeat_window_s": -1},
                         {"strike_action": "ban"}, {"mute_seconds": 9}, {"ban_count": "unknown"}):
                 result = client.put(rules_url, json={"moderation": False, **bad})
                 self.assertEqual(result.status_code, 422)
@@ -159,7 +159,25 @@ class Modes(unittest.TestCase):
                     self.assertEqual(r.text.count("event: say"), 2)
                     self.assertIn(game, seen[-1])
                     self.assertNotIn(other, seen[-1])
+                async def pass_turn(messages, **kwargs):
+                    self.assertIn("[PASS]", messages[-1]["content"])
+                    for token in ("  [", "PA", "SS]", "[joy]はい。 ||| Oui."):
+                        yield token
+
+                sid = "same-room:100/1"
+                before = main._session_view(sid)
+                with patch.object(main, "stream_chat", pass_turn), patch.object(memory, "store_exchange") as archive:
+                    skip = client.post("/api/chat", json={**body, "check_address": True, "message": "Tu me couvres ?"})
+                    self.assertTrue(skip.text.startswith("event: skip"))
+                    self.assertNotIn("event: say", skip.text)
+                    self.assertNotIn("event: done", skip.text)
+                    self.assertEqual(main._session_view(sid), before)
+                    archive.assert_not_called()
+                follow = client.post("/api/chat", json={**body, "check_address": True, "message": "Et pourquoi ?"})
+                self.assertIn("event: say", follow.text)
+                self.assertIn("[PASS]", seen[-1])
                 greeting = client.post("/api/chat", json={**body, "message": "Salut, Amadeus !"})
+                self.assertNotIn("[PASS]", seen[-1])
                 self.assertEqual(greeting.text.count("event: say"), 1)
                 self.assertNotIn("Non.", greeting.text)
                 client.post("/api/chat", json={**body, "frame": frame, "context": ["SECRET"]})

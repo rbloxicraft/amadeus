@@ -33,6 +33,19 @@ def reply_plan(body, cfg):
     return max(1, min(4, cfg["max_lines"]))
 
 
+ADDRESS_CHECK = (
+    "First decide who the speaker is talking to. This is a possible follow-up in a group voice call. "
+    "They did not call you by name. Use the last exchange and the surrounding conversation. "
+    "Reply normally to a natural continuation, including brief reactions, questions like 'pourquoi ?' "
+    "or 'et toi ?', answers to your question and corrections. "
+    "If the speaker turns to another player, talks about you in the third person, gives game commands, "
+    "asks someone to join a party, answers a different participant's recent question, "
+    "or the connection is unclear, output ONLY [PASS] and stop. "
+    "If asked to inspect an image you did not receive, ask them to call you by name for that. "
+    "Never answer on someone else's behalf. [PASS] overrides the usual reply format."
+)
+
+
 def voice_prompt(persona: str, said: str, body: dict, cfg=None) -> tuple[str, str, str]:
     """Contexte du salon pour ce tour. Seuls le locuteur et sa phrase vont en mémoire."""
     cfg = cfg or discord_cfg.load()

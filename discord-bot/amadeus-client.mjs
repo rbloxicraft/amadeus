@@ -13,7 +13,7 @@
 // ============================================================
 import 'dotenv/config';
 import { canJoin, latency, previewImage, wantsFrame } from './conversation.mjs';
-import { WakeCalls } from './wake.mjs';
+import { otherNames, WakeCalls } from './wake.mjs';
 import { offense, assess, ruleKey } from '../frontend/js/moderation.mjs';
 import { Client } from '@lng2004/discord.js-selfbot-v13';
 import puppeteer from 'puppeteer-core';
@@ -122,6 +122,18 @@ function spoken(name) {
   return name.replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[_.\-]+/g, ' ')
     .replace(/[^\p{L}\p{N}' ]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
+function listeners(speaker) {
+  const people = [];
+  const g = guild(), channel = myVoice()?.channelId;
+  if (g && channel) {
+    for (const s of g.voiceStates.cache.values()) {
+      if (s.channelId !== channel || s.id === client.user?.id || !s.member) continue;
+      people.push({ id: s.id, names: [s.member.displayName, s.member.user.globalName, s.member.user.username] });
+    }
+  }
+  return otherNames(people, speaker, settings.stt_words);
+}
+
 function knownNames() {
   const g = guild(), v = myVoice();
   const names = new Set();
@@ -483,43 +495,71 @@ async function streamFrame(id) {
 function heard(userId, text, tStart, timing) {
   clearTimeout(joinTimer);
   const who = nameOf(userId);
-  const { named, wait, continuation } = wake.hear(userId, text, tStart, timing.end, settings);
+  const { named, wait, continuation, away } = wake.hear(userId, text, tStart, timing.end, settings, listeners(userId));
+  if (away) {
+    endFollow(userId);
+    // Une phrase mieux identifiée peut arriver avant le premier son de la précédente.
+    if (checkingUser === userId) interrupt();
+  }
   const isOwner = settings.owner_id && userId === settings.owner_id;
   // « Merci. », « À bientôt ! » seuls : souvent inventés par Whisper sur du bruit, et pas
   // une vraie relance de toute façon
   const filler = /^(merci( beaucoup)?|au revoir|à bientôt|bonne (soirée|nuit|journée)|ok|d'accord)[\s.!…]*$/i.test(text.trim());
-  const talking = follow.userId === userId && !filler;
-  const followUp = talking && (busy() || (follow.until && tStart < follow.until));
+  const talking = follow.userId === userId && !filler && !['ssrc:null', 'ssrc:undefined'].includes(userId);
+  const followUp = talking && settings.follow_seconds > 0 && (busy() || tStart < follow.until);
+  // Une relance implicite doit rester dans le sujet, même si le délai est encore ouvert.
+  timing.checkAddress = !named && followUp && settings.reply_mode === 'name';
+  timing.explicit = named;
   let answer;
-  if (wait) answer = false;
+  if (wait || away) answer = false;
   else if (settings.reply_mode === 'everyone') answer = true;
   else if (settings.reply_mode === 'owner') answer = named || isOwner;
   else answer = named || followUp;
 
-  adminLog('heard', who, text + (wait ? '  (en attente de la suite)' : answer ? '' : '  (sans réponse)'));
+  const reason = wait ? 'en attente de la suite' : away === 'other' ? 'autre interlocuteur'
+    : away === 'mention' ? 'simple mention' : answer ? '' : 'sans réponse';
+  adminLog('heard', who, text + (reason ? '  (' + reason + ')' : ''));
   if (settings.moderation && /^\d+$/.test(userId)) {
-    const addressed = !wait && (named || followUp);
-    const hit = offense(text, settings, addressed);
+    const addressed = !wait && !away && (named || followUp);
+    // La liste s'applique à tout le salon. Une pique et une insulte exigent une cible confirmée.
+    const hit = offense(text, settings, false);
     if (hit) {
       recordOffense(userId, who, hit.reason, hit.count).catch(moderationFailed);
-    } else if (addressed && settings.moderate_insults) checkInsult(userId, who, text);
+    } else if (addressed) {
+      const rules = strikes;
+      const checkTarget = () => {
+        if (rules !== strikes) return;
+        const jab = offense(text, settings, true);
+        if (jab) recordOffense(userId, who, jab.reason, jab.count).catch(moderationFailed);
+        else if (settings.moderate_insults) checkInsult(userId, who, text);
+      };
+      if (timing.checkAddress) timing.confirm = checkTarget;
+      else checkTarget();
+    }
   }
   if (wait) return;
   (answer ? log : logConsole)(`${who} : ${text}${answer ? '  → réponse' : ''}`);
   if (answer && busy()) {
     if (named && settings.interruptible) interrupt();
-    else if (continuation || followUp && text.split(/\s+/).length >= 2) {   // pas un « mdr » / bruit isolé
+    else if (continuation || followUp && (text.split(/\s+/).length >= 2 || /^(pourquoi|comment|précise|développe)\b/i.test(text))) {
       deferred = { userId, who, timing, text: deferred?.userId === userId ? `${deferred.text} ${text}` : text };
       return;
     } else { remember(`${who}: ${text}`); return; }
   }
   if (!answer) {
     remember(`${who}: ${text}`);
-    if (settings.spontaneous && !offense(text, settings, false)) considerJoining(userId, who, text);
+    if ((!away || away === 'group') && settings.spontaneous && !offense(text, settings, false)) {
+      considerJoining(userId, who, text);
+    }
     return;
   }
   follow = { userId, until: 0 };
   reply(userId, who, text, timing).catch(replyFailed);
+}
+
+function endFollow(userId) {
+  if (follow.userId === userId) follow = { userId: null, until: 0 };
+  if (deferred?.userId === userId) deferred = null;
 }
 
 /* Amadeus a fini de parler : répond à ce que la personne a enchaîné entre-temps */
@@ -611,7 +651,8 @@ setInterval(() => { if (client.isReady() && Object.keys(mutes).length) liftMutes
 // ------------------------------------------------------------ répondre
 
 function replyFailed(e) {
-  if (e?.name === 'AbortError') return;      // coupée par une nouvelle question : normal
+  if (e?.name === 'AbortError') return;  // coupée par une nouvelle question
+  checkingUser = null;
   state.thinking = false;
   log('réponse :', e.message);
   adminLog('error', null, `Réponse impossible : ${e.message}`);
@@ -619,10 +660,12 @@ function replyFailed(e) {
 
 let turn = 0;
 let chatAbort = null;
+let checkingUser = null;
 const queue = [];
 let pumping = false;
 
 function interrupt() {
+  checkingUser = null;
   clearTimeout(joinTimer);
   joining = false;
   turn++;
@@ -641,14 +684,16 @@ async function reply(userId, who, text, timing, { spontaneous = false, watch = '
   clearTimeout(joinTimer);
   const my = ++turn;
   joining = spontaneous;
-  if (spontaneous) follow = { userId: null, until: 0 };
+  if (spontaneous || !timing) follow = { userId: null, until: 0 };
   lastReply = Date.now();
   state.thinking = true;
   sendStatus();
   const context = settings.context_lines > 0 ? recent.slice(-settings.context_lines) : [];
   if (Math.random() < 0.5) hubSend({ type: 'divergence' });
   chatAbort = new AbortController();
-  const visual = !spontaneous && (watch || (timing && wantsFrame(text)));
+  // En cas de doute sur le destinataire, ne pas transmettre d'image au fournisseur.
+  checkingUser = timing?.checkAddress ? userId : null;
+  const visual = !spontaneous && (watch || (timing?.explicit && wantsFrame(text)));
   const frame = visual && settings.vision_enabled ? await streamFrame(watch || userId) : null;
   if (my !== turn) return;
   if (visual && !frame) {
@@ -662,6 +707,7 @@ async function reply(userId, who, text, timing, { spontaneous = false, watch = '
       message: text, session_id: `discord:${settings.voice_channel_id || 'x'}`, mode: 'discord',
       speaker: who, speaker_id: userId, context, present: knownNames().brain,
       spontaneous, frame, missing_frame: !!visual && !frame,
+      check_address: !!checkingUser,
     }),
   });
   if (!r.ok || !r.body) throw new Error(`chat ${r.status}`);
@@ -681,7 +727,16 @@ async function reply(userId, who, text, timing, { spontaneous = false, watch = '
       }
       if (!data) continue;
       const d = JSON.parse(data);
+      if (ev === 'skip') {
+        checkingUser = null;
+        endFollow(userId);
+        remember(`${who}: ${text}`);
+        adminLog('info', who, 'Relance ignorée · conversation avec une autre personne');
+        continue;
+      }
       if (ev === 'say') {
+        checkingUser = null;
+        if (!lines.size) timing?.confirm?.();
         // Une autre personne peut parler pendant la synthèse de cette réponse.
         const first = !lines.size && timing ? { ...timing, say: Date.now() } : null;
         lines.set(d.i, say(d.ja, d.emotion, first));
@@ -693,11 +748,11 @@ async function reply(userId, who, text, timing, { spontaneous = false, watch = '
         state.thinking = false;
         state.model = d.timing?.model;
         adminLog('said', 'Amadeus', d.reply);
-        if (!spontaneous) follow.userId = userId;
       } else if (ev === 'error') throw new Error(d.message);
     }
   }
   if (my !== turn) return;
+  checkingUser = null;
   joining = false;
   state.thinking = false;
   sendStatus();
@@ -854,6 +909,9 @@ function onSettings(s) {
   const moved = before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id);
   if (moved && !wantVoice) clearConversation();
   if (before && (before.wake_wait_seconds !== s.wake_wait_seconds || String(before.wake_words) !== String(s.wake_words))) wake.clear();
+  if (before && (before.reply_mode !== s.reply_mode || before.follow_seconds !== s.follow_seconds)) {
+    if (follow.userId) endFollow(follow.userId);
+  }
   if (s.context_lines === 0) recent.length = 0;
   if (before && ruleKey(before) !== ruleKey(s)) {
     strikes = new Map();

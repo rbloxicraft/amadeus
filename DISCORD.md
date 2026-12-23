@@ -45,6 +45,11 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
     à tout le monde ; « délai de relance » (la personne à qui elle répond peut continuer à
     lui parler sans la nommer, tant qu'elle reprend la parole dans ce délai après chaque
     réponse ; ce qu'elle dit pendant qu'Amadeus parle encore est traité juste après) ; l'interrompre en l'appelant ;
+  - pendant la relance, « Max, tu viens ? » ferme la conversation avec Amadeus.
+    « Tu en penses quoi de Max ? » peut la poursuivre. Les relances sans nom
+    sont jugées dans le contexte du dernier échange. Règle le délai à zéro
+    pour exiger un nouvel appel en mode « Quand on l’appelle ». Les mots
+    interdits restent surveillés dans tout le salon.
   - **surnoms et mots à reconnaître** : les pseudos des gens présents dans le vocal sont
     donnés tout seuls à la reconnaissance vocale et au cerveau ; ajoute ici ceux qu'on
     appelle autrement à l'oral (`Max = Maxime_42 (PS5)`) ou des mots difficiles
@@ -89,7 +94,8 @@ comment ça marche ? ». Elle attend un silence et respecte un délai après sa 
 ## Vision et diagnostic
 
 Dans **Stream**, active la vision avec l’accord du membre. Il peut demander « Amadeus, regarde
-mon stream » en partageant son écran. Pour choisir toi-même un partage, sélectionne le membre
+mon stream » en partageant son écran. Pour envoyer une image, appelle-la par son nom,
+même si vous étiez déjà en train de discuter. Pour choisir toi-même un partage, sélectionne le membre
 puis **Commenter**. La réponse est audible dans tout le salon. Si le partage est ouvert dans la
 fenêtre Discord d’Amadeus et qu’il n’y a qu’une piste vidéo distante sans caméra concurrente,
 elle utilise une image en direct. Sinon elle demande l’aperçu Discord du membre, parfois

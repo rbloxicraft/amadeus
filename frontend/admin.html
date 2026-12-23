@@ -109,7 +109,7 @@
           <label>Ville par défaut pour la météo <input name="weather_city" placeholder="ex. Lyon" /></label>
           <label>Maximum de phrases <small>Une pour les salutations. Pour le reste, elle adapte sa réponse à la conversation.</small><input name="max_lines" type="number" min="1" max="4" /></label>
           <label>Contexte retenu (répliques) <input name="context_lines" type="number" min="0" max="30" /></label>
-          <label>Délai de relance (s) <small>Temps pour continuer à lui parler sans répéter son nom.</small> <input name="follow_seconds" type="number" min="0" max="120" /></label>
+          <label>Délai de relance (s) <small>Elle vérifie que tu lui parles encore. Mets 0 pour devoir la rappeler à chaque fois.</small> <input name="follow_seconds" type="number" min="0" max="120" /></label>
           <label class="check"><input type="checkbox" name="interruptible" /> L'appeler pendant qu'elle parle la coupe</label>
         </fieldset>
 
@@ -261,6 +261,6 @@
     </section>
   </main>
   <div id="toast" role="status"></div>
-  <script type="module" src="/js/admin.js?v=12"></script>
+  <script type="module" src="/js/admin.js?v=13"></script>
 </body>
 </html>

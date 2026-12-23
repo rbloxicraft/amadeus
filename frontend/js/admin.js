@@ -355,7 +355,7 @@ $('#log-filter').onchange = () => {
 
 function addLog(e) {
   const li = document.createElement('li');
-  li.className = e.kind + (/\((sans réponse|en attente de la suite)\)$/.test(e.text) ? ' muted' : '');
+  li.className = e.kind + (/\((sans réponse|en attente de la suite|autre interlocuteur|simple mention)\)$/.test(e.text) ? ' muted' : '');
   const time = document.createElement('span');
   time.className = 'time';
   time.textContent = new Date(e.t).toLocaleTimeString('fr-FR');

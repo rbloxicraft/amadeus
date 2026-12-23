@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WakeCalls } from '../wake.mjs';
+import { otherNames, WakeCalls } from '../wake.mjs';
 
 const settings = { wake_words: ['Amadeus', 'Kurisu', 'Makise', 'mon assistante'], wake_wait_seconds: 10 };
 
@@ -31,4 +31,36 @@ test('une question dans le même souffle déclenche la réponse normale', () => 
     assert.equal(result.wait, false, phrase);
     assert.equal(result.named, true);
   }
+});
+
+const others = otherNames([
+  { id: 'alice', names: ['Alice', 'Alice_21'] },
+  { id: 'bob', names: ['Bob (PS5)', 'Maxime_42', 'Vik'] },
+], 'alice', ['Max = Maxime_42', 'Ali = Alice', 'Minecraft']);
+
+test('les pseudos, surnoms et changements de destinataire ferment la relance', () => {
+  assert.ok(others.includes('maxime'));
+  for (const word of ['alice', 'ali', 'minecraft']) assert.ok(!others.includes(word));
+  for (const text of ['Max, tu viens ?', 'Eh Bob tu joues ?', 'Tu me couvres Vik ?',
+    'Salut Maxime !', 'Je parle à Max.', 'Je ne te parlais pas.', 'Non pas à toi Amadeus', 'Les gars on lance ?',
+    'Max tu en penses quoi d’Amadeus ?', 'Tu sais si elle comprend ce qu’on dit ?',
+    'Amadeus elle a dit quoi ?', 'Je parlais à Amadeus', 'Tu as entendu Amadeus ?']) {
+    const wake = new WakeCalls();
+    wake.hear('alice', 'Amadeus ?', 0, 1000, settings, others);
+    const call = wake.hear('alice', text, 2000, 3000, settings, others);
+    assert.ok(call.away, text);
+    assert.equal(call.named, false, text);
+    assert.equal(wake.hear('alice', 'Et toi ?', 3100, 4000, settings, others).named, false);
+  }
+});
+
+test('parler de Max à Amadeus, ou poser une vraie question après le nom seul', () => {
+  for (const text of ['Tu penses quoi de Max ?', 'Tu peux jouer avec Vik ?', 'Pourquoi ?',
+    'Amadeus, tu connais Bob ?', 'Salut Kurisu, tu en penses quoi de Max ?',
+    'Amadeus, elle est bien ma voiture ?', 'Et toi ?', 'Tu as dit quoi, Amadeus ?']) {
+    const wake = new WakeCalls();
+    wake.hear('alice', 'Amadeus ?', 0, 1000, settings, others);
+    assert.ok(wake.hear('alice', text, 1500, 1700, settings, others).named, text);
+  }
+  assert.equal(new WakeCalls().hear('alice', 'Amadeusienne', 0, 500, settings, others).named, false);
 });
