@@ -97,12 +97,12 @@ your machine**, in `backend\.env`. That file is excluded from Git: it never goes
 Don't share it. To change a key, run `scripts\install.bat` again, or edit `backend\.env` with
 Notepad and restart Amadeus.
 
-**Recommendations** (the installer offers both):
+**Providers offered by the installer** (pick whichever you prefer, or another one):
 
-| Provider | Why | Price |
+| Provider | What to expect | Price |
 |---|---|---|
-| **[Z.ai](https://z.ai)** | The most faithful to the character in our tests (natural Japanese, tsundere tone) | Paid, inexpensive |
-| **[Groq](https://console.groq.com)** | About 1 s faster; Japanese a little less natural | Free (per-minute quota) |
+| [Groq](https://console.groq.com) | Fast; Japanese a little less natural | Free (per-minute quota) |
+| [Z.ai](https://z.ai) | Natural Japanese, tsundere tone | Paid, inexpensive |
 
 You can set up **both**: in Amadeus, **Réglages → Cerveau** switches between the main brain
 and the fast one (Groq). When Groq's free quota runs out (about 2 to 3 messages a minute
