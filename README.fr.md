@@ -33,7 +33,8 @@ rapide) : tout est en flux continu, la voix démarre dès la première phrase é
 | Action | Double-clic à la racine du projet |
 |---|---|
 | Conversation personnelle | **Navigateur.bat** ouvre http://127.0.0.1:8642 |
-| Salon vocal et administration | **Discord.bat** ouvre http://127.0.0.1:8643/admin |
+| Administration et bouton de lancement ou d’arrêt | **Amadeus.exe** ou raccourci **Amadeus** du Bureau |
+| Lancer Discord en arrière-plan et ouvrir le tableau de bord | **Discord.bat** ouvre http://127.0.0.1:8643/admin |
 | Fermer les deux modes, la voix et les fenêtres dédiées | **Tout_fermer.bat** ou bouton **Tout fermer** du panneau Amadeus |
 
 Le panneau, le code et le moteur de voix sont communs. Chaque mode garde son propre

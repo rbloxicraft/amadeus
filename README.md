@@ -32,7 +32,8 @@ brain): everything is streamed, and the voice starts with the very first written
 | Action | Double-click in the project folder |
 |---|---|
 | Personal conversation | **Navigateur.bat** opens http://127.0.0.1:8642 |
-| Voice channel and admin panel | **Discord.bat** opens http://127.0.0.1:8643/admin |
+| Dashboard with a start/stop button | **Amadeus.exe** or the **Amadeus** desktop shortcut |
+| Start the Discord client in the background and open the dashboard | **Discord.bat** opens http://127.0.0.1:8643/admin |
 | Close both modes, voice server and dedicated windows | **Tout_fermer.bat** or **Tout fermer** in the Amadeus window |
 
 Both modes share the launcher, code and voice engine. Each has its own memory,

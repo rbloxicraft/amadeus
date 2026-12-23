@@ -309,8 +309,42 @@ async function loadBrain() {
 
 /* ───────── état + journal ───────── */
 
+const power = $('#power');
+let changing = false, revision = 0;
+function showPower(info) {
+  power.hidden = !info;
+  if (!info) return;
+  const { phase, message } = info;
+  const stop = ['starting', 'running', 'stopping'].includes(phase);
+  power.dataset.action = stop ? 'stop' : 'start';
+  power.className = stop ? 'danger' : 'primary';
+  power.disabled = changing || phase === 'stopping';
+  $('#power span').textContent = phase === 'starting' ? 'Annuler le lancement'
+    : phase === 'stopping' ? 'Arrêt…' : stop ? 'Arrêter Amadeus' : 'Lancer Amadeus';
+  if (phase !== 'running') {
+    $('#conn').className = 'pill ' + (phase === 'error' ? 'off' : stop ? 'busy' : '');
+    $('#conn').textContent = message || 'À l’arrêt';
+  }
+}
+power.onclick = async () => {
+  if (changing || power.disabled) return;
+  changing = power.disabled = true;
+  revision++;
+  try {
+    await saves;
+    const info = await api('/api/discord/power', {
+      method: 'POST', body: JSON.stringify({ action: power.dataset.action }),
+    });
+    changing = false;
+    showPower(info);
+  } catch (e) {
+    toast(e.message);
+    changing = power.disabled = false;
+  } finally { revision++; }
+};
+
 function renderStatus(s) {
-  const bot = s.bot_connected;
+  const bot = s.bot_connected && (!s.power || s.power.phase === 'running');
   status = s.status || {};
   showPerformance(status);
   const model = status.performance?.model;
@@ -324,6 +358,8 @@ function renderStatus(s) {
   }
   $('#conn').textContent = bot ? (status.connected ? (status.streaming ? 'En vocal · en direct' : 'En vocal') : 'Lancée, hors vocal') : 'Amadeus non lancée';
   $('#conn').className = 'pill ' + (bot ? 'on' : 'off');
+  showPower(s.power);
+  $('#say-input').disabled = $('#say-form button').disabled = !bot;
   $('#st-user').textContent = status.user || '—';
   $('#st-where').textContent = status.channel ? `${status.channel} (${status.guild})` : 'pas dans un vocal';
   $('#st-members').textContent = (status.members || []).map((m) => m.name).join(', ') || '—';
@@ -379,13 +415,19 @@ function addLog(e) {
    menus restaient sur des identifiants bruts. */
 let placesKey = '';
 async function poll() {
+  const before = revision;
   try {
-    renderStatus(await api(`/api/discord/status?since=${logSize}`));
+    const data = await api(`/api/discord/status?since=${logSize}`);
+    if (changing || before !== revision) return;
+    renderStatus(data);
     const key = JSON.stringify([status.guilds || [], (status.members || []).map((m) => m.id)]);
     const choosing = ['guild', 'channel', 'owner'].includes(document.activeElement?.id);
     if (key !== placesKey && !choosing && settings) { refreshPlaces(); placesKey = key; }
-  } catch { $('#conn').textContent = 'Backend arrêté'; $('#conn').className = 'pill off'; }
-  setTimeout(poll, 1500);
+  } catch {
+    $('#conn').textContent = 'Serveur indisponible';
+    $('#conn').className = 'pill off';
+    power.disabled = true;
+  } finally { setTimeout(poll, $('#conn').classList.contains('busy') ? 500 : 1500); }
 }
 
 async function command(action, extra = {}) {

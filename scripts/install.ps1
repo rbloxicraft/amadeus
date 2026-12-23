@@ -375,6 +375,8 @@ try {
     }
     Configure-Keys
     Check-Assets
+    try { & (Join-Path $PSScriptRoot 'build-app.ps1') }
+    catch { Warn "Raccourci Windows indisponible : $_" }
 
     Title 'Termine'
     Ok 'Amadeus est installe.'

@@ -19,17 +19,22 @@ sous-titres français) en Go Live. Elle a **sa propre mémoire**, séparée de t
 1. Installe [Amadeus](README.fr.md) une seule fois avec `scripts\install.bat`.
    Il faut aussi Edge ou Chrome et Node.js avec npm (testé avec Node.js 24).
    Sans GPT-SoVITS, la voix de secours a besoin de FFmpeg dans le PATH.
-2. **Discord.bat** prépare `discord-bot\.env` s'il manque. Renseigne
-   `DISCORD_USER_TOKEN` pour le compte dédié dans ce fichier privé.
-   Les clés d'IA restent dans le fichier commun `backend\.env`.
-3. Relance **Discord.bat**. Au premier démarrage configuré, le lanceur installe les
-   modules Node.js avec `npm ci`. Il ouvre Discord, la scène et la page
-   d'administration http://127.0.0.1:8643/admin. Si nécessaire, connecte le compte
-   dédié dans la fenêtre Discord. Sa session reste dans `data\discord\discord-profile`.
-4. Clique sur **Tout fermer** dans le panneau Amadeus pour arrêter les deux modes,
-   leurs fenêtres dédiées et la voix. Le raccourci **Tout_fermer.bat** a le même effet.
+2. Ouvre **Amadeus** sur le Bureau ou **Amadeus.exe** dans le dossier du projet.
+   Le tableau de bord http://127.0.0.1:8643/admin s’ouvre sans démarrer le client.
+   Pour recréer l’application et le raccourci, exécute
+   `powershell -ExecutionPolicy Bypass -File scripts\build-app.ps1` depuis la racine.
+3. Clique sur **Lancer Amadeus**. La première tentative crée `discord-bot\.env`
+   s’il manque. Renseigne `DISCORD_USER_TOKEN` pour le compte dédié dans ce fichier
+   privé puis réessaie. Les modules Node.js sont installés avec `npm ci` si nécessaire.
+   Discord et la scène tournent en arrière-plan. Si Discord demande une connexion,
+   sa fenêtre s’ouvre temporairement. La session reste dans `data\discord\discord-profile`.
+4. **Arrêter Amadeus** coupe le vocal, le stream et le client Discord. Tu peux modifier
+   les réglages et relancer Amadeus depuis la même fenêtre. Fermer la fenêtre pendant
+   le vocal laisse le client actif. Rouvre **Amadeus** pour retrouver les commandes.
+   **Discord.bat** ouvre le tableau de bord et lance directement le client.
+   **Tout_fermer.bat** arrête les deux modes et leurs fenêtres.
 
-Laisse la scène visible pendant la diffusion. Le profil du salon, sa base de souvenirs,
+Le profil du salon, sa base de souvenirs,
 ses réglages et ses journaux restent dans `data\discord\`. Pour changer le port du
 serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
 

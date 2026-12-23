@@ -13,6 +13,10 @@ body {
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 .top { display: flex; align-items: center; justify-content: space-between; padding: 18px 28px; border-bottom: 1px solid var(--line); }
+@media (min-height: 580px) {
+  .top { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+  html { scroll-padding-top: 120px; }
+}
 h1 { font-family: var(--ui); letter-spacing: .3em; color: var(--amber); font-size: 22px; }
 h1 span { color: var(--dim); letter-spacing: .1em; font-size: 15px; margin-left: 8px; }
 h2 { font-family: var(--ui); font-size: 19px; letter-spacing: .015em; color: var(--amber); margin-bottom: 12px; }
@@ -20,6 +24,19 @@ h2 small { color: var(--dim); font-weight: 500; margin-left: 8px; }
 .pill { font-family: var(--ui); font-size: 13px; padding: 4px 12px; border: 1px solid var(--line); }
 .pill.on { color: var(--green); border-color: rgba(91, 208, 138, .5); }
 .pill.off { color: var(--red); border-color: rgba(220, 51, 64, .5); }
+.session { display: flex; align-items: center; gap: 14px; }
+.session .pill { border: 0; padding: 0; color: var(--dim); }
+.session .pill.on { color: var(--green); }
+.session .pill.off { color: var(--red); }
+.session .pill.busy { color: var(--amber); }
+#power { display: inline-flex; gap: 8px; align-items: center; justify-content: center; min-width: 168px; min-height: 40px; }
+#power.danger { background: #241719; border-color: #73363a; }
+#power.danger:hover:enabled { color: #ffb0b4; border-color: var(--red); }
+@media (max-width: 700px) {
+  .top { flex-wrap: wrap; gap: 10px; }
+  .session { width: 100%; justify-content: space-between; gap: 6px; }
+  #power { min-width: 0; flex-shrink: 0; padding-inline: 10px; }
+}
 
 main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(545px, 6fr); align-items: start; gap: 18px; padding: 20px 28px 40px; max-width: 1500px; margin: 0 auto; }
 .card { background: var(--panel); border: 1px solid var(--line); padding: 18px 20px; min-width: 0; }

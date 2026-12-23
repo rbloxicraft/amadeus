@@ -1,5 +1,5 @@
 // ============================================================
-//  AMADEUS — le compte Amadeus dans un VRAI Discord (Edge visible, piloté) :
+//  AMADEUS — le compte Amadeus dans un VRAI Discord (Edge en arrière-plan) :
 //    - rejoint le salon vocal comme un utilisateur normal ;
 //    - parle : le micro de la page est remplacé par la voix de Kurisu (page-inject.js) ;
 //    - écoute : le son de chaque participant, capté dans la page (déjà déchiffré par
@@ -55,6 +55,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let settings = null;
 let hub = null;
+let browser = null, stopping = false;
 let page = null;               // la page Discord
 let wantVoice = false;         // être dans le vocal (rejoindre / quitter depuis /admin)
 const client = new Client();   // pseudos, salons, présents ; modération (déconnexion, mute)
@@ -72,6 +73,7 @@ function connectHub() {
   hub.on('message', (raw) => {
     const m = JSON.parse(String(raw));
     if (m.type === 'settings') onSettings(m.settings);
+    else if (m.type === 'shutdown') shutdown();
     else if (m.type === 'command') onCommand(m).catch((e) => log('commande :', e.message));
   });
   hub.on('close', () => setTimeout(connectHub, 2000));
@@ -96,7 +98,7 @@ function sendStatus() {
       .map((s) => ({ id: s.id, name: s.member?.displayName || s.id, streaming: !!s.streaming }))
     : [];
   hubSend({
-    type: 'status', user: client.user?.globalName || client.user?.username || null,
+    type: 'status', ready: !!state.ready, login: !!state.login, user: client.user?.globalName || client.user?.username || null,
     guild: ch ? g.name : null, channel: ch?.name || null,
     connected: !!ch, streaming: !!v?.streaming, members, audio: state.audio,
     thinking: state.thinking, speaking: state.speaking, vision: state.vision,
@@ -158,28 +160,39 @@ function knownNames() {
 
 // ------------------------------------------------------------ navigateur + Discord
 
-async function launch() {
+async function launch(visible = false) {
   const exe = BROWSERS.find((p) => existsSync(p));
   if (!exe) throw new Error('ni Edge ni Chrome trouvé');
   const w = settings?.stream_width || 1280, h = settings?.stream_height || 720;
-  const browser = await puppeteer.launch({
-    executablePath: exe, headless: false, userDataDir: PROFILE, defaultViewport: null,
+  const instance = await puppeteer.launch({
+    executablePath: exe, headless: !visible, userDataDir: PROFILE, defaultViewport: null,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
-      `--app=${API}/stage`, `--window-size=${w},${h + 32}`,
+      `--window-size=${w},${h + 32}`,
       // partage d'écran : la fenêtre/l'onglet « Amadeus Stage » est choisi tout seul.
       // (PAS de --use-fake-ui-for-media-stream : il choisit l'écran entier ; le micro
       // n'en a pas besoin, c'est le micro virtuel injecté dans la page)
       `--auto-select-tab-capture-source-by-title=${STAGE_TITLE}`,
-      `--auto-select-desktop-capture-source=${STAGE_TITLE}`,
+
       '--mute-audio',                    // le son de l'appel ne sort pas sur tes haut-parleurs
       '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
       '--disable-background-timer-throttling', '--autoplay-policy=no-user-gesture-required',
       '--enable-gpu', '--ignore-gpu-blocklist', '--no-first-run', '--no-default-browser-check',
     ],
   });
-  browser.on('disconnected', () => { log('Navigateur fermé : arrêt.'); process.exit(1); });
-  page = await browser.newPage();
+  browser = instance;
+  browser.on('disconnected', () => {
+    if (!stopping && browser === instance) { log('Navigateur fermé : arrêt.'); process.exit(1); }
+  });
+  const [first] = await browser.pages();
+  if (!visible) {
+    // Capture uniquement cet onglet. Le bureau Windows n'est jamais sélectionné.
+    const stage = first || await browser.newPage();
+    await stage.setViewport({ width: Number(w), height: Number(h) });
+    await stage.goto(API + '/stage', { waitUntil: 'domcontentloaded' });
+  }
+  page = visible && first ? first : await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   await page.setBypassCSP(true);
   await page.exposeFunction('__amadeusActivity', activity);
   await page.exposeFunction('__amadeusHeard', (...args) => {
@@ -187,7 +200,25 @@ async function launch() {
   });
   await page.evaluateOnNewDocument(INJECT);
   await page.goto('https://discord.com/app', { waitUntil: 'domcontentloaded' });
-  await ensureLoggedIn();
+  await ensureLoggedIn(visible);
+}
+
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  wantVoice = false;
+  interrupt();
+  const timeout = setTimeout(() => process.exit(0), 4500);
+  try {
+    if (page && state.here) {
+      const quit = await find(LABELS.disconnect);
+      if (quit) await click(quit);
+    }
+  } catch { /* page déjà fermée */ }
+  await browser?.close().catch(() => {});
+  client.destroy();
+  clearTimeout(timeout);
+  process.exit(0);
 }
 
 async function loggedIn() {
@@ -196,15 +227,29 @@ async function loggedIn() {
     '[data-list-id="guildsnav"], [class*="guilds_"], [class*="sidebar_"], [class*="panels_"]'));
 }
 
-async function ensureLoggedIn() {
+async function ensureLoggedIn(visible = false) {
   for (let i = 0; ; i++) {
-    if (await loggedIn()) return;
-    if (i === 6) {
+    if (await loggedIn()) {
+      if (!visible) return;
+      // Discord vient de renouveler la session du profil réservé.
+      await sleep(1500);
+      state.login = false;
+      sendStatus();
+      break;
+    }
+    if (!visible && i >= 3 && /\/(login|register)/.test(page.url())) {
+      state.login = true;
+      sendStatus();
       log('Connecte-toi au compte AMADEUS dans la fenêtre Discord (une seule fois).');
       adminLog('info', null, 'Connexion requise : connecte le compte Amadeus dans la fenêtre Discord');
+      break;
     }
     await sleep(2000);
   }
+  const old = browser;
+  browser = null;
+  await old.close();
+  if (!stopping) await launch(!visible);
 }
 
 const LABELS = {
@@ -286,7 +331,7 @@ async function stopShare() {
 /* boucle d'entretien : vocal, micro, stream (toutes les 3 s) */
 async function keepAlive() {
   let failures = 0;
-  for (;;) {
+  while (!stopping) {
     try {
       if (settings && client.isReady()) {
         // la page Discord a pu se recharger : réglage d'écoute remis à chaque tour
@@ -969,7 +1014,8 @@ async function main() {
   await new Promise((res) => { client.once('ready', res); client.login(TOKEN); });
   log(`Compte : ${client.user.globalName || client.user.username} (pseudos, salons, modération)`);
   await launch();
-  log('Discord ouvert et connecté.');
+  state.ready = true;
+  log('Discord connecté en arrière-plan.');
   wantVoice = !!settings?.auto_join;
   keepAlive();
   sendStatus();

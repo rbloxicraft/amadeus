@@ -74,9 +74,10 @@ def _warmup() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    _loading_memory.set()
-    threading.Thread(target=_warmup, name="warmup", daemon=True).start()
-    threading.Thread(target=tts.warmup, name="tts-warmup", daemon=True).start()
+    if not hasattr(_app.state, "launcher"):
+        _loading_memory.set()
+        threading.Thread(target=_warmup, name="warmup", daemon=True).start()
+        threading.Thread(target=tts.warmup, name="tts-warmup", daemon=True).start()
     log.info("Amadeus en ligne → http://127.0.0.1:%d", CONFIG.PORT)
     yield
 

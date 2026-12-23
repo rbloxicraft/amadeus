@@ -4,6 +4,7 @@
 
 # Tes cles API et tes donnees (memoire de Kurisu, reglages, journaux)
 backend/.env
+/Amadeus.exe
 discord-bot/.env
 discord-bot/node_modules/
 data/*

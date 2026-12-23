@@ -99,6 +99,16 @@ def model_status():
     return {"model": _model_name, "device": _model_device, "switching": _switching}
 
 
+def unload():
+    """Libère les modèles à l'arrêt du client sans fermer le tableau de bord."""
+    global _model, _model_device, _backup, fast_backup_ready
+    with _switch_lock, _load_lock, _backup_lock:
+        if _model is not None:
+            _model.model.unload_model()
+        _model = _model_device = _backup = None
+        fast_backup_ready = False
+
+
 def switch_model(name):
     """Télécharger avant la bascule. Ne jamais garder deux modèles en VRAM."""
     global _model, _model_name, _switching

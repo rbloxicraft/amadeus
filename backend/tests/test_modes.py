@@ -47,6 +47,26 @@ class Modes(unittest.TestCase):
             "message": "test", "mode": "browser" if discord else "discord",
         }).status_code, 400)
         if discord:
+            power = "/api/discord/power"
+            headers = {"origin": origin}
+            self.assertIn('id="power"', client.get("/admin").text)
+            self.assertEqual(client.post(power, json={"action": "start"}, headers=headers).status_code, 503)
+            launcher = Mock(power={"phase": "off", "message": ""})
+            launcher.switch.return_value = {"phase": "stopping", "message": "Arrêt en cours…"}
+            main.app.state.launcher = launcher
+            try:
+                self.assertEqual(client.get("/api/discord/status").json()["power"], launcher.power)
+                for bad in ({}, {"origin": "https://example.org"}, {**headers, "host": "example.org"}):
+                    self.assertEqual(client.post(power, json={"action": "stop"}, headers=bad).status_code, 403)
+                self.assertEqual(client.post(power, json={"action": "other"}, headers=headers).status_code, 422)
+                launcher.switch.assert_not_called()
+                with client.websocket_connect("/ws/bot") as bot:
+                    bot.receive_json()
+                    self.assertEqual(client.post(power, json={"action": "stop"}, headers=headers).status_code, 200)
+                    self.assertEqual(bot.receive_json(), {"type": "shutdown"})
+                    launcher.switch.assert_called_once_with("stop")
+            finally:
+                del main.app.state.launcher
             with patch.object(stt, "partials_enabled", return_value=False), patch.object(stt, "decode") as decode:
                 result = client.post("/api/stt", files={"audio": ("voice.wav", b"wav")}, data={"early": "true"})
                 self.assertEqual(result.json(), {"deferred": True})

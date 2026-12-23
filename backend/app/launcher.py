@@ -1,5 +1,6 @@
 """Lanceur Windows commun. L'interface reste disponible pendant le chargement."""
 import json
+import logging
 import os
 import queue
 import shutil
@@ -21,16 +22,16 @@ from . import windows_job
 # Garder l'environnement d'origine : les clés du backend ne sont pas destinées
 # aux processus de la voix, du navigateur ou de Discord.
 _env = os.environ.copy()
-os.environ["AMADEUS_MODE"] = "browser"
+os.environ["AMADEUS_MODE"] = "discord"
 from .config import BACKEND_DIR, CONFIG, ROOT_DIR
 
 BOT = ROOT_DIR / "discord-bot"
 TTS = ROOT_DIR / "tts-server"
 VOICE = TTS / "GPT-SoVITS"
-DATA = CONFIG.DATA_DIR
+DATA = CONFIG.DATA_DIR.parent
 HOST = "127.0.0.1"
 PORTS = {"browser": CONFIG.BROWSER_PORT, "discord": CONFIG.DISCORD_PORT}
-LABELS = {"browser": "Navigateur", "discord": "Discord"}
+LABELS = {"browser": "Navigateur", "discord": "Discord", "desktop": "Amadeus"}
 _http = build_opener(ProxyHandler({}))
 
 
@@ -95,6 +96,11 @@ class Services:
         self.backends = {}
         self.client = None
         self.windows = {}
+        self.dashboard = None
+        self.control = threading.Lock()
+        self.power = {"phase": "off", "message": ""}
+        self.cancel = threading.Event()
+        self.warming = None
 
     def _voice(self):
         python = VOICE / "venv/Scripts/python.exe"
@@ -106,13 +112,36 @@ class Services:
                                 VOICE, DATA, PATH=f"{TTS / 'ffmpeg-shared/bin'};{_env['PATH']}")
         return self.voice
 
+    def _dashboard(self, url, folder):
+        if not (self.dashboard and self.dashboard.is_alive()):
+            _check_port(PORTS["discord"])
+            import uvicorn
+            logging.basicConfig(filename=folder / "backend.log", encoding="utf-8",
+                                level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+            from .main import app
+            app.state.launcher = self
+            config = uvicorn.Config(app, host=HOST, port=PORTS["discord"], log_config=None, access_log=False)
+            self.dashboard = threading.Thread(target=uvicorn.Server(config).run, daemon=True)
+            self.dashboard.start()
+        deadline = time.monotonic() + 30
+        while not _read(url + "/api/discord/status"):
+            if not self.dashboard.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("Tableau de bord indisponible. Consulte data/discord/backend.log.")
+            time.sleep(0.1)
+
     def start(self, mode, status):
-        discord = mode == "discord"
-        folder = DATA / "discord" if discord else DATA
+        if mode in ("discord", "desktop"):
+            folder = DATA / "discord"
+            folder.mkdir(parents=True, exist_ok=True)
+            url = f"http://{HOST}:{PORTS['discord']}"
+            self._dashboard(url, folder)
+            self._window("discord", url + "/admin", folder)
+            if mode == "discord":
+                self.switch("start")
+            return
+        folder = DATA
         folder.mkdir(parents=True, exist_ok=True)
         url = f"http://{HOST}:{PORTS[mode]}"
-        browser = _browser()
-        node = _prepare_discord(folder, status) if discord else None
         status("Démarrage des services…")
         with self.lock:
             backend = self.backends.get(mode)
@@ -142,19 +171,11 @@ class Services:
             status("Chargement de la voix…" if ready else "Chargement de la mémoire…")
             time.sleep(0.5)
 
-        if discord and (self.client is None or self.client.poll() is not None):
-            status("Connexion du client Discord…")
-            self.client = _spawn("client", [node, BOT / "amadeus-client.mjs"], BOT, folder,
-                                 AMADEUS_API=url, AMADEUS_DATA_DIR=str(folder),
-                                 PATH=f"{TTS / 'ffmpeg-shared/bin'};{_env['PATH']}")
-            deadline = time.monotonic() + 90
-            while not json.loads(_read(url + "/api/discord/status") or b"{}").get("bot_connected"):
-                if self.client.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError(f"Client Discord indisponible. Consulte {folder / 'client.log'}.")
-                time.sleep(0.5)
+        self._window(mode, url + "/", folder)
+        status("En ligne")
 
-        # Un profil réservé à cette fenêtre garantit que l'arrêt épargne les onglets personnels.
-        page = url + ("/admin" if discord else "/")
+    def _window(self, mode, page, folder):
+        browser = _browser()
         window = self.windows.get(mode)
         if window is None or window.poll() is not None:
             self.windows[mode] = subprocess.Popen(
@@ -162,11 +183,110 @@ class Services:
                  "--no-first-run", "--no-default-browser-check", "--disable-background-mode"],
                 env=_env, creationflags=subprocess.CREATE_NO_WINDOW,
             )
-        status("En ligne")
+        else:
+            windows_job.focus(window.pid)
+
+    def switch(self, action):
+        with self.control:
+            phase = self.power["phase"]
+            if action == "start" and phase in ("off", "error"):
+                self.cancel.clear()
+                self.power = {"phase": "starting", "message": "Démarrage…"}
+                threading.Thread(target=self._run_discord, daemon=True).start()
+            elif action == "stop" and phase in ("starting", "running"):
+                self.power = {"phase": "stopping", "message": "Arrêt en cours…"}
+                self.cancel.set()
+            return self.power
+
+    def _run_discord(self):
+        from . import main, stt, tts
+        error = ""
+        folder = DATA / "discord"
+        url = f"http://{HOST}:{PORTS['discord']}"
+
+        def progress(message, phase="starting"):
+            with self.control:
+                if not self.cancel.is_set():
+                    self.power = {"phase": phase, "message": message}
+
+        try:
+            node = _prepare_discord(folder, progress)
+            if self.cancel.is_set():
+                return
+            progress("Chargement de la voix…")
+            with self.lock:
+                voice = self._voice()
+            self.warming = threading.Thread(target=main._warmup, daemon=True)
+            self.warming.start()
+            deadline = time.monotonic() + 240
+            while voice and voice.poll() is None and not _read(CONFIG.TTS_URL + "/docs"):
+                if self.cancel.wait(0.4):
+                    return
+                if time.monotonic() >= deadline:
+                    break
+            if self.cancel.is_set():
+                return
+            threading.Thread(target=tts.warmup, args=(0,), daemon=True).start()
+            progress("Connexion à Discord…")
+            self.client = _spawn("client", [node, BOT / "amadeus-client.mjs"], BOT, folder,
+                                 AMADEUS_API=url, AMADEUS_DATA_DIR=str(folder),
+                                 PATH=f"{TTS / 'ffmpeg-shared/bin'};{_env['PATH']}")
+            deadline = time.monotonic() + 90
+            while not self.cancel.is_set():
+                if self.client.poll() is not None:
+                    raise RuntimeError("Client Discord fermé. Consulte data/discord/amadeus-client.log.")
+                info = json.loads(_read(url + "/api/discord/status") or b"{}")
+                if info.get("status", {}).get("ready"):
+                    break
+                if info.get("status", {}).get("login"):
+                    progress("Connexion manuelle requise dans Discord")
+                    deadline = time.monotonic() + 90
+                elif time.monotonic() > deadline:
+                    raise RuntimeError("Discord ne répond pas. Vérifie la connexion du compte.")
+                self.cancel.wait(0.5)
+            progress("", "running")
+            while not self.cancel.wait(0.5):
+                if self.client.poll() is not None:
+                    raise RuntimeError("Client Discord fermé. Tu peux le relancer.")
+        except Exception as exc:
+            logging.exception("Démarrage Discord")
+            error = str(exc)
+        finally:
+            try:
+                if self.client is not None:
+                    _stop_tree(self.client, grace=5)
+                    self.client = None
+                with self.lock:
+                    personal = self.backends.get("browser")
+                    if self.voice and (not personal or personal.poll() is not None):
+                        _stop_tree(self.voice)
+                        self.voice = None
+                if self.warming:
+                    self.warming.join()
+                    self.warming = None
+                    stt.unload()
+                    main._warm["stt"] = False
+            except Exception as exc:
+                logging.exception("Arrêt Discord")
+                error = str(exc)
+            with self.control:
+                self.power = {"phase": "error" if error else "off", "message": error}
+
+
+def _stop_tree(process, grace=0):
+    # Seuls les enfants encore vivants de ce lanceur peuvent être visés.
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        if process.poll() is None:
+            subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                           creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True)
+            process.wait(timeout=10)
 
 
 def panel(events):
     root = tk.Tk()
+    root.withdraw()
     root.title("Amadeus")
     root.resizable(False, False)
     root.configure(bg="#14161a", padx=22, pady=18)
@@ -194,6 +314,10 @@ def panel(events):
     def poll():
         for mode, event in events.items():
             if windows_job.requested(event) and mode not in busy:
+                if mode != "browser" and busy.intersection({"discord", "desktop"}):
+                    continue
+                if mode == "browser":
+                    root.deiconify()
                 if mode not in labels:
                     labels[mode] = tk.Label(rows, bg="#14161a", fg="#e7e9ec", font=("Segoe UI", 10))
                     labels[mode].pack(anchor="w")
@@ -206,7 +330,13 @@ def panel(events):
                 continue
             labels[mode].configure(text=f"{LABELS[mode]}   ·   {msg}")
             if error:
-                messagebox.showerror("Amadeus", error, parent=root)
+                messagebox.showerror("Amadeus", error)
+                if not services.windows and not services.backends:
+                    windows_job.stop()
+        window = services.windows.get("discord")
+        if (window and window.poll() is not None and not busy and not services.backends
+                and services.power["phase"] in ("off", "error")):
+            windows_job.stop()
         root.after(200, poll)
 
     poll()

@@ -326,14 +326,34 @@ async def discord_command(body: dict, request: Request):
     _local_only(request)
     if not _hub.bots:
         raise HTTPException(503, "Amadeus (Discord) n'est pas lancée")
-    await _hub.send(_hub.bots, {"type": "command", **body})
+    await _hub.send(_hub.bots, {**body, "type": "command"})
     return {"ok": True}
+
+
+@router.post("/api/discord/power")
+async def discord_power(body: dict, request: Request):
+    _local_only(request)
+    origin = request.headers.get("origin")
+    if not CONFIG.local_origin(origin) or origin != f"http://{request.headers.get('host')}":
+        raise HTTPException(403, "Utilise la fenêtre Amadeus sur ce PC.")
+    launcher = getattr(request.app.state, "launcher", None)
+    if not launcher:
+        raise HTTPException(503, "Ouvre Amadeus.exe pour contrôler Discord.")
+    action = body.get("action")
+    if action not in ("start", "stop"):
+        raise HTTPException(422, "Commande inconnue")
+    power = launcher.switch(action)
+    if action == "stop" and power["phase"] == "stopping":
+        await _hub.send(_hub.bots, {"type": "shutdown"})
+    return power
 
 
 @router.get("/api/discord/status")
 async def discord_status(request: Request, since: int = 0):
     _local_only(request)
+    launcher = getattr(request.app.state, "launcher", None)
     return {"vision_model": CONFIG.VISION_MODEL, "preferred_model": llm.current_model(),
+            "power": launcher.power if launcher else None,
             "bot_connected": bool(_hub.bots), "stage_connected": bool(_hub.stages),
             "status": _hub.status, "log": _hub.since(since), "log_size": _hub.total}
 

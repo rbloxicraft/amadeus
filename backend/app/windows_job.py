@@ -39,7 +39,7 @@ def request(mode: str) -> dict[str, int] | None:
 
     Les deux événements et le handle du job vivent jusqu'à la fin du processus.
     """
-    events = {key: _event(None, False, False, f"{_name}-{key}") for key in ("browser", "discord")}
+    events = {key: _event(None, False, False, f"{_name}-{key}") for key in ("browser", "discord", "desktop")}
     if not all(events.values()) or not _set(events[mode]):
         raise ctypes.WinError(ctypes.get_last_error())
     handle = _create(None, _name)
@@ -57,6 +57,24 @@ def request(mode: str) -> dict[str, int] | None:
 
 def requested(event: int) -> bool:
     return _wait(event, 0) == 0
+
+
+def focus(pid: int) -> None:
+    """Restaure la fenêtre dédiée au second lancement."""
+    user = ctypes.windll.user32
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd) and user.GetWindowTextLengthW(hwnd):
+            if user.IsIconic(hwnd):
+                user.ShowWindow(hwnd, 9)
+            user.SetForegroundWindow(hwnd)
+            return False
+        return True
+
+    user.EnumWindows(visit, 0)
 
 
 def stop() -> None:
