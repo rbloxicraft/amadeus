@@ -52,7 +52,9 @@ serveur Discord, modifie `DISCORD_PORT` dans `backend\.env`.
     réponse ; ce qu'elle dit pendant qu'Amadeus parle encore est traité juste après) ; l'interrompre en l'appelant ;
   - pendant la relance, « Max, tu viens ? » ferme la conversation avec Amadeus.
     « Tu en penses quoi de Max ? » peut la poursuivre. Les relances sans nom
-    sont jugées dans le contexte du dernier échange. Règle le délai à zéro
+    sont jugées dans le contexte du dernier échange. Quand tu es seul avec
+    Amadeus, une relance ne passe pas par ce filtre de groupe. Elle respecte
+    toujours « Je ne te parlais pas ». Règle le délai à zéro
     pour exiger un nouvel appel en mode « Quand on l’appelle ». Les mots
     interdits restent surveillés dans tout le salon.
   - **surnoms et mots à reconnaître** : les pseudos des gens présents dans le vocal sont
@@ -120,7 +122,12 @@ Les délais suivants couvrent la reconnaissance, la première réplique et la sy
 jusqu’au premier son programmé localement.
 Le délai réseau jusqu’aux auditeurs reste inconnu. Le modèle utilisé est indiqué en cas de
 repli. Après une erreur de solde, le fournisseur est mis en pause 30 minutes. Le sélectionner
-à nouveau permet de réessayer après recharge.
+à nouveau permet de réessayer après recharge. Si ton modèle principal est
+`glm-5.3`, le relais Discord essaie d'abord `glm-5.3-flash` chez ce même
+fournisseur. Tu peux modifier `DISCORD_FALLBACK_MODEL` dans `backend/.env`
+ou le laisser vide pour revenir au modèle principal. Les questions météo
+simples comme « Quel temps fait-il à Paris ? » interrogent directement
+Open-Meteo avant la formulation de la réponse.
 
 ## Régler les infractions
 

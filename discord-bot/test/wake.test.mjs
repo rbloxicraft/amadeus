@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { otherNames, WakeCalls } from '../wake.mjs';
+import { audience, otherNames, WakeCalls } from '../wake.mjs';
 
 const settings = { wake_words: ['Amadeus', 'Kurisu', 'Makise', 'mon assistante'], wake_wait_seconds: 10 };
 
@@ -46,11 +46,11 @@ test('les pseudos, surnoms et changements de destinataire ferment la relance', (
     'Max tu en penses quoi d’Amadeus ?', 'Tu sais si elle comprend ce qu’on dit ?',
     'Amadeus elle a dit quoi ?', 'Je parlais à Amadeus', 'Tu as entendu Amadeus ?']) {
     const wake = new WakeCalls();
-    wake.hear('alice', 'Amadeus ?', 0, 1000, settings, others);
-    const call = wake.hear('alice', text, 2000, 3000, settings, others);
+    wake.hear('alice', 'Amadeus ?', 0, 1000, settings, { others });
+    const call = wake.hear('alice', text, 2000, 3000, settings, { others });
     assert.ok(call.away, text);
     assert.equal(call.named, false, text);
-    assert.equal(wake.hear('alice', 'Et toi ?', 3100, 4000, settings, others).named, false);
+    assert.equal(wake.hear('alice', 'Et toi ?', 3100, 4000, settings, { others }).named, false);
   }
 });
 
@@ -59,8 +59,23 @@ test('parler de Max à Amadeus, ou poser une vraie question après le nom seul',
     'Amadeus, tu connais Bob ?', 'Salut Kurisu, tu en penses quoi de Max ?',
     'Amadeus, elle est bien ma voiture ?', 'Et toi ?', 'Tu as dit quoi, Amadeus ?']) {
     const wake = new WakeCalls();
-    wake.hear('alice', 'Amadeus ?', 0, 1000, settings, others);
-    assert.ok(wake.hear('alice', text, 1500, 1700, settings, others).named, text);
+    wake.hear('alice', 'Amadeus ?', 0, 1000, settings, { others });
+    assert.ok(wake.hear('alice', text, 1500, 1700, settings, { others }).named, text);
   }
   assert.equal(new WakeCalls().hear('alice', 'Amadeusienne', 0, 500, settings, others).named, false);
+});
+
+test('en tête-à-tête les personnes absentes et les mentions ne ferment pas la relance', () => {
+  const people = [{ id: 'alice', names: ['Alice'] }];
+  const solo = audience(people, 'alice', ['Max = Maxime_42']);
+  const wake = new WakeCalls();
+  assert.equal(solo.solo, true);
+  assert.equal(wake.hear('alice', 'Amadeus ?', 0, 500, settings, solo).wait, true);
+  assert.equal(wake.hear('alice', 'Max tu le connais ?', 600, 800, settings, solo).named, true);
+  assert.equal(wake.hear('alice', 'Tu as entendu Amadeus ?', 900, 1100, settings, solo).named, true);
+  assert.equal(wake.hear('alice', 'Pourquoi ?', 1200, 1500, settings, solo).named, false);
+  assert.equal(wake.hear('alice', 'Je ne te parlais pas', 1600, 1800, settings, solo).away, 'dismissed');
+  assert.equal(audience([], 'alice', []).solo, false);
+  assert.equal(audience(people, 'ssrc:42', []).solo, false);
+  assert.equal(audience([...people, { id: 'bob', names: [] }], 'alice', []).solo, false);
 });

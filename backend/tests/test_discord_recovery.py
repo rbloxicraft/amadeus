@@ -89,16 +89,52 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(tts.cached("テスト", "neutral"))
 
     @patch.object(CONFIG, "DISCORD", True)
+    @patch.object(CONFIG, "DISCORD_FALLBACK_MODEL", "flash")
+    @patch.object(llm, "_fast_retry_at", 0)
     async def test_insufficient_balance_skips_unavailable_provider(self):
         response = httpx.Response(402, request=httpx.Request("POST", "https://example.org"))
         error = openai.APIStatusError("Insufficient Balance", response=response, body=None)
         calls = AsyncMock(side_effect=[error, "reply", "moderation"])
         with patch.object(llm, "_brain", "deepseek"), patch.object(llm, "_cooldown_until", {}), \
                 patch.object(llm, "_configured", return_value=True), patch.object(llm, "_create", calls):
-            self.assertEqual(await llm._create_routed(stream=True), "reply")
+            report = {}
+            self.assertEqual(await llm._create_routed(stream=True, report=report), "reply")
+            self.assertEqual(report["model"], "flash")
             self.assertEqual(await llm._create_routed(), "moderation")
             self.assertEqual([call.args[0] for call in calls.await_args_list],
                              ["deepseek", "main", "main"])
+            self.assertEqual(calls.await_args_list[1].kwargs["model"], "flash")
+
+    @patch.object(CONFIG, "DISCORD", True)
+    @patch.object(CONFIG, "DISCORD_FALLBACK_MODEL", "flash")
+    @patch.object(llm, "_fast_retry_at", 0)
+    async def test_missing_fast_model_falls_back_without_loop(self):
+        response = httpx.Response(404, request=httpx.Request("POST", "https://example.org"))
+        error = openai.NotFoundError("unknown model", response=response, body=None)
+        calls = AsyncMock(side_effect=[error, "reply", "again"])
+        with patch.object(llm, "_brain", "deepseek"), patch.object(llm, "_route", return_value=["main"]), \
+                patch.object(llm, "_create", calls):
+            report = {}
+            self.assertEqual(await llm._create_routed(report=report), "reply")
+            self.assertEqual(report["model"], llm.BRAINS["main"]["model"])
+            self.assertEqual(await llm._create_routed(), "again")
+            self.assertEqual([x.kwargs.get("model") for x in calls.await_args_list], ["flash", None, None])
+
+    @patch.object(CONFIG, "DISCORD_FALLBACK_MODEL", "flash")
+    async def test_explicit_main_and_browser_keep_their_model(self):
+        with patch.object(llm, "_route", return_value=["main"]), patch.object(llm, "_create", AsyncMock()) as calls:
+            for discord, selected in ((True, "main"), (False, "deepseek")):
+                with patch.object(CONFIG, "DISCORD", discord), patch.object(llm, "_brain", selected):
+                    await llm._create_routed()
+                    calls.assert_awaited_with("main")
+
+    @patch.object(CONFIG, "DISCORD", True)
+    @patch.object(CONFIG, "TTS_REACTIONS", False)
+    def test_voice_warmup_uses_streaming(self):
+        with patch.object(tts, "gptsovits_reachable", return_value=True), patch.object(tts._http, "post") as post:
+            tts.warmup(0)
+            post.assert_called_once()
+            self.assertEqual(post.call_args.kwargs["json"]["streaming_mode"], CONFIG.TTS_STREAMING_MODE)
 
     async def test_unrelated_error_is_not_rerouted(self):
         response = httpx.Response(400, request=httpx.Request("POST", "https://example.org"))

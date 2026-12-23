@@ -183,6 +183,7 @@ def _drop_extra(brain: str, err: Exception) -> bool:
 # cerveau principal
 # et Groq est laissé au repos jusqu'à la fin de la fenêtre indiquée par l'API.
 _cooldown_until: dict[str, float] = {}
+_fast_retry_at = 0.0
 
 
 def _route() -> list[str]:
@@ -219,7 +220,7 @@ def _drop_usage(brain: str, err: Exception, kwargs: dict) -> bool:
 
 async def _create(brain: str, *, want_usage: bool = False, **kwargs):
     client = get_client(brain)
-    kwargs["model"] = BRAINS[brain]["model"]
+    kwargs.setdefault("model", BRAINS[brain]["model"])
     if want_usage and _usage_ok[brain]:
         kwargs["stream_options"] = {"include_usage": True}
     while True:
@@ -231,12 +232,27 @@ async def _create(brain: str, *, want_usage: bool = False, **kwargs):
 
 
 async def _create_routed(*, report=None, **kwargs):
+    global _fast_retry_at
     route = _route()
     for i, brain in enumerate(route):
         try:
-            result = await _create(brain, **kwargs)
+            model = BRAINS[brain]["model"]
+            fast = CONFIG.DISCORD_FALLBACK_MODEL
+            if (CONFIG.DISCORD and brain == "main" and _brain != "main" and fast
+                    and fast != model and time.monotonic() >= _fast_retry_at):
+                try:
+                    result = await _create(brain, model=fast, **kwargs)
+                    model = fast
+                except openai.APIStatusError as exc:
+                    if exc.status_code not in (400, 403, 404, 429, 503):
+                        raise
+                    _fast_retry_at = time.monotonic() + 300
+                    log.warning("Relais %s indisponible (%s), retour à %s", fast, exc.status_code, model)
+                    result = await _create(brain, **kwargs)
+            else:
+                result = await _create(brain, **kwargs)
             if report is not None:
-                report["model"] = BRAINS[brain]["model"]
+                report["model"] = model
             return result
         except openai.APIStatusError as e:
             balance_exhausted = CONFIG.DISCORD and e.status_code == 402

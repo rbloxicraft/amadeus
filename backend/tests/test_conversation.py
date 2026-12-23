@@ -4,12 +4,19 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import members, discord_api
+from app import members, discord_api, tools
 from app.config import CONFIG
 from app.dialogue import LineParser
 
 
 class Conversation(unittest.TestCase):
+    def test_direct_weather_questions(self):
+        self.assertEqual(tools.weather_city("Amadeus, quel temps fait-il à Paris ?"), "Paris")
+        self.assertEqual(tools.weather_city("Il fait quel temps à Lyon demain ?"), "Lyon")
+        self.assertEqual(tools.weather_city("La météo ?"), "")
+        for text in ("Je parle de météo", "La météo à Paris et à Lyon ?", "Et demain ?", "La météo à New York ?"):
+            self.assertIsNone(tools.weather_city(text))
+
     def test_limit(self):
         for text, expected in (("Salut !", 1), ("Pourquoi le ciel est bleu ?", 2),
                                ("Comment ça va ?", 1), ("Explique-moi la gravité", 2)):

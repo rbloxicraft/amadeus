@@ -155,6 +155,21 @@ class Modes(unittest.TestCase):
             self.assertEqual(main._retrieve_for("test", "Bonjour"), [{"user": "ancien"}])
 
         if discord:
+            async def weather_answer(turn, **kwargs):
+                self.assertFalse(kwargs["tools"])
+                self.assertIn("weather-test", str(turn))
+                yield "[neutral]晴れよ。 ||| Il fait beau."
+
+            with patch.object(main.tools, "run", return_value="weather-test") as weather, \
+                    patch.object(main, "stream_chat", weather_answer), patch.object(memory, "store_exchange"):
+                request = {**body, "session_id": "weather", "message": "Amadeus, quel temps fait-il à Paris ?"}
+                response = client.post("/api/chat", json=request)
+                self.assertIn("event: done", response.text)
+                weather.assert_awaited_once_with("get_weather", '{"city": "Paris"}')
+                self.assertNotIn("weather-test", str(main._session_view("weather")[0]))
+            with patch.object(main.tools, "run") as weather, patch.object(main, "stream_chat", answer):
+                client.post("/api/chat", json={**request, "check_address": True})
+                weather.assert_not_called()
             self.check_members_and_vision(client, main, memory)
 
         model = Mock()

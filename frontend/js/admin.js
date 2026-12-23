@@ -349,7 +349,7 @@ function renderStatus(s) {
   showPerformance(status);
   const model = status.performance?.model;
   $('#perf-model').textContent = !model ? '' : 'Dernière réponse · ' + model +
-    (model !== s.preferred_model && model !== s.vision_model ? ' · relais de ' + s.preferred_model : '');
+    (status.performance.vision ? ' · vision' : model !== s.preferred_model ? ' · relais de ' + s.preferred_model : '');
   showStreams(s.vision_model);
   const roster = JSON.stringify([settings?.guild_id, status.members?.map(m => [m.id, m.name])]);
   if (roster !== rosterKey && !editing) {

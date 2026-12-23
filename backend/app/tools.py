@@ -54,6 +54,20 @@ _WMO = {0: "ciel dégagé", 1: "plutôt dégagé", 2: "partiellement nuageux", 3
         96: "orage avec grêle", 99: "orage avec grêle"}
 
 
+# Demandes météo directes en vocal. Laisser les comparaisons, les noms
+# complexes et les autres dates au modèle, qui dispose toujours des outils.
+_WEATHER = re.compile(
+    r"(?:(?:amadeus|kurisu|makise)[ ,]+)?(?:donne[- ]moi |tu peux me donner )?"
+    r"(?:(?:quelle est |c['’]est quoi )?(?:la )?m[ée]t[ée]o|quel temps (?:il fait|fait[- ]il)|il fait quel temps)"
+    r"(?: à ([^\W\d_]+(?:[-'’][^\W\d_]+)*))?"
+    r"(?: (?:aujourd['’]hui|demain|ce soir|maintenant))?[ .?!…]*", re.I)
+
+
+def weather_city(message: str) -> str | None:
+    match = _WEATHER.fullmatch(message.strip())
+    return (match.group(1) or "") if match else None
+
+
 async def get_weather(city: str = "", days: int = 1) -> dict:
     if not city:
         if CONFIG.DISCORD:

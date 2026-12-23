@@ -13,7 +13,7 @@
 // ============================================================
 import 'dotenv/config';
 import { canJoin, latency, previewImage, wantsFrame } from './conversation.mjs';
-import { otherNames, WakeCalls } from './wake.mjs';
+import { audience, WakeCalls } from './wake.mjs';
 import { offense, assess, ruleKey } from '../frontend/js/moderation.mjs';
 import { Client } from '@lng2004/discord.js-selfbot-v13';
 import puppeteer from 'puppeteer-core';
@@ -102,7 +102,7 @@ function sendStatus() {
     guild: ch ? g.name : null, channel: ch?.name || null,
     connected: !!ch, streaming: !!v?.streaming, members, audio: state.audio,
     thinking: state.thinking, speaking: state.speaking, vision: state.vision,
-    performance: { measurements, model: state.model, queued: sttQueue.length, dropped: sttDropped },
+    performance: { measurements, model: state.model, vision: state.usedFrame, queued: sttQueue.length, dropped: sttDropped },
     guilds: [...client.guilds.cache.values()].map((gg) => ({
       id: gg.id, name: gg.name,
       voice: [...gg.channels.cache.values()].filter((c) => c.isVoice?.()).map((c) => ({ id: c.id, name: c.name })),
@@ -129,11 +129,11 @@ function listeners(speaker) {
   const g = guild(), channel = myVoice()?.channelId;
   if (g && channel) {
     for (const s of g.voiceStates.cache.values()) {
-      if (s.channelId !== channel || s.id === client.user?.id || !s.member) continue;
-      people.push({ id: s.id, names: [s.member.displayName, s.member.user.globalName, s.member.user.username] });
+      if (s.channelId !== channel || s.id === client.user?.id || s.member?.user.bot) continue;
+      people.push({ id: s.id, names: s.member ? [s.member.displayName, s.member.user.globalName, s.member.user.username] : [] });
     }
   }
-  return otherNames(people, speaker, settings.stt_words);
+  return audience(people, speaker, settings.stt_words);
 }
 
 function knownNames() {
@@ -442,9 +442,11 @@ function onHeard(user, ssrc, b64, secs, token, early) {
   const cached = token && preview?.token === token && preview.userId === userId && preview.secs === secs
     ? preview : null;
   if (preview?.userId === userId) preview = null;
-  const q = sttQueue.find((x) => x.userId === userId && x.secs + secs < 28);
+  // Figer la présence au moment de la parole, avant l'attente de Whisper.
+  const room = listeners(userId);
+  const q = sttQueue.find((x) => x.userId === userId && x.room.solo === room.solo && x.secs + secs < 28);
   if (q) { q.pcm.push(STT_GAP, pcm); q.secs += secs + 0.3; q.tEnd = tEnd; q.cached = null; }
-  else sttQueue.push({ user, userId, pcm: [pcm], secs, tStart, tEnd, cached });
+  else sttQueue.push({ user, userId, pcm: [pcm], secs, tStart, tEnd, cached, room });
   pumpStt();
 }
 
@@ -487,7 +489,7 @@ async function recognize(pcm, early = false) {
   return result.deferred ? null : (result.text || '').trim();
 }
 
-async function transcribe({ user, userId, pcm, secs, tStart, tEnd, cached }) {
+async function transcribe({ user, userId, pcm, secs, tStart, tEnd, cached, room }) {
   const origin = conversation;
   const t0 = cached?.text != null ? cached.started : Date.now();
   const member = user && !guild()?.members.cache.has(user) ? guild()?.members.fetch(user).catch(() => {}) : null;
@@ -498,7 +500,7 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd, cached }) {
   if (member) await Promise.race([member, sleep(80)]);
   if (origin !== conversation) return;
   if (text.replace(/[\s.,!?…。、]/g, '').length < 2 || HALLUCINATION.test(text) || repetitive(text)) return;
-  heard(userId, text, tStart, { end: tEnd, queued: t0, stt: sttDone });
+  heard(userId, text, tStart, { end: tEnd, queued: t0, stt: sttDone }, room);
 }
 
 const wake = new WakeCalls();
@@ -552,10 +554,10 @@ async function streamFrame(id) {
    aussi longtemps qu'elle enchaîne. Compte : avoir COMMENCÉ à parler (tStart) dans le délai
    après la fin de la voix d'Amadeus (fin de phrase et transcription non décomptées). Ce
    qu'elle dit pendant qu'Amadeus lui répond encore est gardé et traité juste après. */
-function heard(userId, text, tStart, timing) {
+function heard(userId, text, tStart, timing, room) {
   clearTimeout(joinTimer);
   const who = nameOf(userId);
-  const { named, wait, continuation, away } = wake.hear(userId, text, tStart, timing.end, settings, listeners(userId));
+  const { named, wait, continuation, away } = wake.hear(userId, text, tStart, timing.end, settings, room);
   if (away) {
     endFollow(userId);
     // Une phrase mieux identifiée peut arriver avant le premier son de la précédente.
@@ -568,7 +570,7 @@ function heard(userId, text, tStart, timing) {
   const talking = follow.userId === userId && !filler && !['ssrc:null', 'ssrc:undefined'].includes(userId);
   const followUp = talking && settings.follow_seconds > 0 && (busy() || tStart < follow.until);
   // Une relance implicite doit rester dans le sujet, même si le délai est encore ouvert.
-  timing.checkAddress = !named && followUp && settings.reply_mode === 'name';
+  timing.checkAddress = !room.solo && !named && followUp && settings.reply_mode === 'name';
   timing.explicit = named;
   let answer;
   if (wait || away) answer = false;
@@ -576,7 +578,7 @@ function heard(userId, text, tStart, timing) {
   else if (settings.reply_mode === 'owner') answer = named || isOwner;
   else answer = named || followUp;
 
-  const reason = wait ? 'en attente de la suite' : away === 'other' ? 'autre interlocuteur'
+  const reason = wait ? 'en attente de la suite' : away === 'dismissed' ? 'relance annulée' : away === 'other' ? 'autre interlocuteur'
     : away === 'mention' ? 'simple mention' : answer ? '' : 'sans réponse';
   adminLog('heard', who, text + (reason ? '  (' + reason + ')' : ''));
   if (settings.moderation && /^\d+$/.test(userId)) {
@@ -807,6 +809,7 @@ async function reply(userId, who, text, timing, { spontaneous = false, watch = '
       } else if (ev === 'done') {
         state.thinking = false;
         state.model = d.timing?.model;
+        state.usedFrame = !!frame;
         adminLog('said', 'Amadeus', d.reply);
       } else if (ev === 'error') throw new Error(d.message);
     }

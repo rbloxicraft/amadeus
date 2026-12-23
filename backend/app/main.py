@@ -272,6 +272,12 @@ async def chat(body: dict):
             messages = [{"role": "system",
                          "content": stable_system(persona, memory.profile_block(profile))}]
             messages += history
+            city = (tools.weather_city(message) if CONFIG.DISCORD and not (
+                frame or spontaneous or check_address or body.get("missing_frame")) else None)
+            if city is not None:
+                forecast = await tools.run("get_weather", json.dumps({"city": city}))
+                prompt += "\n\nWeather data from Open-Meteo for this question: " + forecast
+                timing["weather_ms"] = ms()
             messages.append({"role": "user", "content": with_turn_context(
                 prompt, memory.retrieved_block(hits), voice_hint, filler, tools.now_note())})
             if frame:
@@ -317,7 +323,7 @@ async def chat(body: dict):
                 r"(?:(?:amadeus|kurisu|makise|salut|bonjour|merci|coucou|ça va|tu m.entends|t.es là)[\s,!?….-]*)+",
                 message, re.I)
             source = (llm.stream_vision(messages) if frame else
-                      stream_chat(messages, usage=usage, tools=not (small_talk or spontaneous)))
+                      stream_chat(messages, usage=usage, tools=city is None and not (small_talk or spontaneous)))
             async with aclosing(source):
                 async for delta in source:
                     timing.setdefault("llm_first_token_ms", ms())

@@ -58,10 +58,18 @@ export function otherNames(people, speaker, hints) {
   return [...others].filter(n => !self.has(n));
 }
 
-function redirected(text, names, others, called) {
+// La liste des surnoms n'indique pas qui est connecté. En cas de piste
+// inconnue ou de liste incomplète, conserver les précautions du groupe.
+export function audience(people, speaker, hints) {
+  const solo = people.length === 1 && people[0].id === speaker;
+  return { solo, others: solo ? [] : otherNames(people, speaker, hints) };
+}
+
+function redirected(text, names, others, called, solo) {
   const phrase = clean(text);
   const start = phrase.replace(intro, '');
-  if (aside.test(phrase)) return 'other';
+  if (aside.test(phrase)) return 'dismissed';
+  if (solo) return '';
   if (/^(?:tu sais si |est ce qu |tu crois qu |t as vu )?elle (?:nous |vous |m |t |l )?(?:entend|ecoute|comprend|repond|a dit|a repondu|va repondre)\b/.test(start)) return 'mention';
   const aliases = names.map(clean).filter(Boolean);
   for (const name of aliases) {
@@ -96,7 +104,7 @@ function redirected(text, names, others, called) {
 export class WakeCalls {
   waiting = new Map();
 
-  hear(id, text, start, end, settings, others = []) {
+  hear(id, text, start, end, settings, { others = [], solo = false } = {}) {
     const { wake_words: names, wake_wait_seconds: wait = 10 } = settings;
     const named = calls(text, names);
     const until = this.waiting.get(id);
@@ -108,7 +116,7 @@ export class WakeCalls {
       }
       return { wait: true, named: false };
     }
-    const away = redirected(text, names, others, named);
+    const away = redirected(text, names, others, named, solo);
     if (away) return { wait: false, named: false, continuation: false, away };
     return { wait: false, named: named || start <= until, continuation: !named && start <= until };
   }

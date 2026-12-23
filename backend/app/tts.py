@@ -386,7 +386,9 @@ def warmup(wait_s: float = 180.0) -> None:
     refs = ("neutral",) if CONFIG.DISCORD else _REFS
     for emo in refs:
         try:
-            _http.post(f"{CONFIG.TTS_URL}/tts", json=_gs_payload("はい。", emo, False), timeout=60)
+            # Préchauffer le même chemin de synthèse que la première réponse du salon.
+            phrase = "はい、聞こえてるわ。" if CONFIG.DISCORD else "はい。"
+            _http.post(f"{CONFIG.TTS_URL}/tts", json=_gs_payload(phrase, emo, CONFIG.DISCORD), timeout=60)
         except Exception as e:
             log.warning("Préchauffage voix %s impossible (%s)", emo, e)
             return

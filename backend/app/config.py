@@ -55,6 +55,8 @@ class Config:
     API_KEY = _env_any(("LLM_API_KEY", "GLM_API_KEY"), "")
     BASE_URL = _env_any(("LLM_BASE_URL", "GLM_BASE_URL"), "https://api.z.ai/api/paas/v4")
     MODEL = _env_any(("LLM_MODEL", "GLM_MODEL"), "glm-5.3")
+    # Même fournisseur et même clé, seulement si le cerveau choisi en vocal est indisponible.
+    DISCORD_FALLBACK_MODEL = _env("DISCORD_FALLBACK_MODEL", "glm-5.3-flash" if MODEL == "glm-5.3" else "")
     # La « réflexion » de certains modèles ajoute plusieurs secondes avant le 1er mot :
     # inutile pour du dialogue court → désactivée (paramètre ignoré si l'API ne le connaît pas).
     DISABLE_THINKING = _env_any(("LLM_DISABLE_THINKING", "GLM_DISABLE_THINKING"), "true").lower() in ("1", "true", "yes", "on")
