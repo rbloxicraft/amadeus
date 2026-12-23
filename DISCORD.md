@@ -107,8 +107,12 @@ l’historique ne sont pas joints. La capture n’est pas archivée par Amadeus.
 désactivée par défaut. Les appels au fournisseur peuvent être facturés.
 
 **Temps de réponse** détaille le dernier tour vocal et la moyenne sur 20 réponses au plus.
-Le premier délai comprend le silence de fin et la file d’attente. Viennent ensuite Whisper,
-le temps jusqu’à la première réplique et la synthèse jusqu’au premier son programmé localement.
+Le premier délai va de la fin de la parole au démarrage de Whisper, file d’attente comprise.
+Quand la carte graphique est disponible, Whisper peut commencer pendant les 320 dernières
+millisecondes du silence de fin. Si la personne reprend la parole, la première transcription
+est écartée. Amadeus attend toujours la fin du silence réglé avant de répondre ou de modérer.
+Les délais suivants couvrent la reconnaissance, la première réplique et la synthèse
+jusqu’au premier son programmé localement.
 Le délai réseau jusqu’aux auditeurs reste inconnu. Le modèle utilisé est indiqué en cas de
 repli. Après une erreur de solde, le fournisseur est mis en pause 30 minutes. Le sélectionner
 à nouveau permet de réessayer après recharge.

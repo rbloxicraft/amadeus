@@ -93,7 +93,7 @@
   window.WebSocket = HookedWS;
 
   // ---------------------------------------------------------------- écoute de chaque participant
-  let cap = null, lastFrame = 0;
+  let cap = null, lastFrame = 0, phraseId = 0;
   A.audioState = () => {
     for (const ctx of [cap, out]) {
       if (ctx?.state === 'suspended') ctx.resume().catch(() => {});
@@ -117,6 +117,7 @@
     const src = cap.createMediaStreamSource(new MediaStream([track]));
     const proc = cap.createScriptProcessor(2048, 1, 1);      // blocs de 43 ms
     const st = { on: false, chunks: [], loud: 0, quiet: 0, len: 0 };
+    let preview = null, attempted = false, silence = 0;
     proc.onaudioprocess = (ev) => {
       lastFrame = performance.now();
       const x = ev.inputBuffer.getChannelData(0);
@@ -135,27 +136,43 @@
       st.chunks.push(new Float32Array(x));
       if (!st.loud && st.chunks.length > 4) st.chunks = st.chunks.slice(-4);
       st.len = st.chunks.length * dur;
-      // fin de phrase : un silence de endSilence secondes (réglage « réactivité »)
-      if (st.on && (st.quiet >= A.endSilence || st.len > 25)) flush();
+      if (!st.on) return;
+      // Une syllabe même faible invalide la transcription anticipée. Une seule
+      // tentative par phrase, jamais plus de 320 ms avant la fin prévue.
+      silence = rms <= 0.003 ? silence + dur : 0;
+      if (!silence) preview = null;
+      if (st.quiet >= A.endSilence || st.len > 25) {
+        send(false, 0);
+        preview = null;
+        attempted = false;
+        silence = 0;
+        Object.assign(st, { on: false, chunks: [], loud: 0, quiet: 0, len: 0 });
+      } else if (!attempted && silence >= 0.2 &&
+                 A.endSilence - st.quiet >= 0.12 && A.endSilence - st.quiet <= 0.32) {
+        attempted = true;
+        preview = `${performance.timeOrigin}:${++phraseId}`;
+        send(true, Math.ceil((A.endSilence - st.quiet) / dur) * x.length);
+      }
     };
-    function flush() {
+    function send(early, padding) {
       const chunks = st.chunks;
-      Object.assign(st, { on: false, chunks: [], loud: 0, quiet: 0, len: 0 });
       let ssrc = null;
       try { ssrc = receiver.getSynchronizationSources()[0]?.source ?? null; } catch { /* rien */ }
       const user = ssrc != null ? A.ssrcUser.get(ssrc) || null : null;
+      if (early && !user) return;
       // 48 kHz → 16 kHz (moyenne de 3 échantillons), PCM 16 bits
       const total = chunks.reduce((n, c) => n + c.length, 0);
-      const pcm = new Int16Array(Math.floor(total / 3));
+      // Même durée de silence pour Whisper et son filtre de voix.
+      const pcm = new Int16Array(Math.floor((total + padding) / 3));
       let k = 0, acc = 0, cnt = 0;
       for (const c of chunks) for (let i = 0; i < c.length; i++) {
         acc += c[i]; cnt++;
         if (cnt === 3) { pcm[k++] = Math.max(-32768, Math.min(32767, Math.round((acc / 3) * 32767))); acc = 0; cnt = 0; }
       }
-      const bytes = new Uint8Array(pcm.buffer, 0, k * 2);
+      const bytes = new Uint8Array(pcm.buffer);
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      if (window.__amadeusHeard) window.__amadeusHeard(user, ssrc, btoa(bin), k / 16000);
+      window.__amadeusHeard?.(user, ssrc, btoa(bin), pcm.length / 16000, preview, early);
     }
     src.connect(proc);
     proc.connect(cap.destination);   // nécessaire pour que le traitement tourne (sortie coupée)

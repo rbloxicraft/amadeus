@@ -182,8 +182,8 @@ async function launch() {
   page = await browser.newPage();
   await page.setBypassCSP(true);
   await page.exposeFunction('__amadeusActivity', activity);
-  await page.exposeFunction('__amadeusHeard', (user, ssrc, b64, secs) => {
-    try { onHeard(user, ssrc, b64, secs); } catch (e) { log('écoute :', e.message); }
+  await page.exposeFunction('__amadeusHeard', (...args) => {
+    try { onHeard(...args); } catch (e) { log('écoute :', e.message); }
   });
   await page.evaluateOnNewDocument(INJECT);
   await page.goto('https://discord.com/app', { waitUntil: 'domcontentloaded' });
@@ -321,7 +321,6 @@ async function keepAlive() {
 // ------------------------------------------------------------ écoute
 
 const HALLUCINATION = /sous-titr|amara\.org|merci d'avoir regard|thanks for watching|ご視聴|字幕|チャンネル登録/i;
-const pending = new Map();
 // Le backend mémorise déjà les questions et les réponses. Ne lui transmettre
 // ici que les conversations ambiantes entendues dans le salon actuel.
 const recent = [];
@@ -331,8 +330,7 @@ function clearConversation() {
   state.vision = '';
   conversation++;
   recent.length = sttQueue.length = 0;
-  for (const p of pending.values()) clearTimeout(p.timer);
-  pending.clear();
+  preview = null;
   wake.clear();
   toAmadeus.clear();
   follow = { userId: null, until: 0 };
@@ -375,18 +373,33 @@ const STT_TIMEOUT_MS = 15000;  // inclut le délai de bascule et la transcriptio
 const STT_GAP = Buffer.alloc(16000 * 2 * 0.3);    // 0,3 s de silence entre deux bouts regroupés
 const sttQueue = [];
 let sttRunning = false, sttDropped = 0;
+let preview = null;
 
-function onHeard(user, ssrc, b64, secs) {
+function onHeard(user, ssrc, b64, secs, token, early) {
   if (!settings || secs < settings.min_speech_s) return;
-  activity();
-  const tEnd = Date.now() - settings.end_silence_s * 1000;   // la page attend ce silence avant d'envoyer
-  const tStart = Date.now() - secs * 1000 + 170;              // début de la voix (la page garde 170 ms d'avant)
-  const userId = user || `ssrc:${ssrc}`;
   if (user && (user === client.user?.id || settings.ignore_ids.includes(user))) return;
+  // Ne jamais empiler les essais ni concurrencer la synthèse. Seul l'envoi
+  // définitif peut déclencher une réponse ou une action de modération.
+  if (early && (!user || !token || busy() || sttRunning || sttQueue.length)) return;
+  if (!early) activity();
+  const userId = user || `ssrc:${ssrc}`;
   const pcm = Buffer.from(b64, 'base64');
+  if (early) {
+    const draft = { token, userId, secs, started: Date.now() };
+    preview = draft;
+    setTimeout(() => { if (preview === draft) preview = null; }, 1000);
+    sttQueue.push({ pcm: [pcm], draft });
+    return pumpStt();
+  }
+  const tEnd = Date.now() - settings.end_silence_s * 1000;
+  const tStart = Date.now() - secs * 1000 + 170;  // la page garde 170 ms avant la voix
+  // La file sérialise les deux passages, même si Whisper travaille toujours.
+  const cached = token && preview?.token === token && preview.userId === userId && preview.secs === secs
+    ? preview : null;
+  if (preview?.userId === userId) preview = null;
   const q = sttQueue.find((x) => x.userId === userId && x.secs + secs < 28);
-  if (q) { q.pcm.push(STT_GAP, pcm); q.secs += secs + 0.3; q.tEnd = tEnd; }
-  else sttQueue.push({ user, userId, pcm: [pcm], secs, tStart, tEnd });
+  if (q) { q.pcm.push(STT_GAP, pcm); q.secs += secs + 0.3; q.tEnd = tEnd; q.cached = null; }
+  else sttQueue.push({ user, userId, pcm: [pcm], secs, tStart, tEnd, cached });
   pumpStt();
 }
 
@@ -396,6 +409,11 @@ async function pumpStt() {
   try {
     while (sttQueue.length) {
       const job = sttQueue.shift();
+      if (job.draft) {
+        try { job.draft.text = await recognize(job.pcm, true); }
+        catch { /* En cas d'échec, la phrase complète sera transcrite normalement. */ }
+        continue;
+      }
       if (Date.now() - job.tEnd > STT_STALE_MS) {           // trop en retard : abandonnée
         sttDropped++;
         if (sttDropped === 1 || sttDropped % 20 === 0) log(`Transcription en retard : ${sttDropped} phrase(s) abandonnée(s) (carte graphique trop chargée ?)`);
@@ -410,12 +428,9 @@ async function pumpStt() {
   } finally { sttRunning = false; }
 }
 
-async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
-  const origin = conversation;
-  const t0 = Date.now();
-  // pseudo d'un nouveau venu : demandé pendant que Whisper travaille
-  const member = user && !guild()?.members.cache.has(user) ? guild()?.members.fetch(user).catch(() => {}) : null;
+async function recognize(pcm, early = false) {
   const fd = new FormData();
+  if (early) fd.append('early', 'true');
   fd.append('audio', new Blob([wav(Buffer.concat(pcm), 16000, 1)], { type: 'audio/wav' }), 'speech.wav');
   fd.append('language', settings.stt_language);
   fd.append('names', knownNames().whisper);
@@ -423,22 +438,22 @@ async function transcribe({ user, userId, pcm, secs, tStart, tEnd }) {
     method: 'POST', body: fd, signal: AbortSignal.timeout(STT_TIMEOUT_MS),
   });
   if (!r.ok) throw new Error(`STT ${r.status}`);
-  const text = ((await r.json()).text || '').trim();
+  const result = await r.json();
+  return result.deferred ? null : (result.text || '').trim();
+}
+
+async function transcribe({ user, userId, pcm, secs, tStart, tEnd, cached }) {
+  const origin = conversation;
+  const t0 = cached?.text != null ? cached.started : Date.now();
+  const member = user && !guild()?.members.cache.has(user) ? guild()?.members.fetch(user).catch(() => {}) : null;
+  const text = cached?.text ?? await recognize(pcm);
   const sttDone = Date.now();
   const f = (ms) => (ms / 1000).toFixed(1);
   logConsole(`[stt] ${f(secs * 1000)} s d'audio : attente ${f(t0 - tEnd)} s, Whisper ${f(sttDone - t0)} s, file ${sttQueue.length}`);
   if (member) await Promise.race([member, sleep(80)]);
   if (origin !== conversation) return;
   if (text.replace(/[\s.,!?…。、]/g, '').length < 2 || HALLUCINATION.test(text) || repetitive(text)) return;
-  const p = pending.get(userId) || { texts: [] };
-  p.texts.push(text);
-  p.end = tEnd; p.stt = sttDone; p.start = Math.min(p.start ?? tStart, tStart);
-  clearTimeout(p.timer);
-  p.timer = setTimeout(() => {
-    pending.delete(userId);
-    heard(userId, p.texts.join(' '), p.start, { end: p.end, queued: t0, stt: p.stt });
-  }, 40);   // regroupe les bouts transcrits presque ensemble
-  pending.set(userId, p);
+  heard(userId, text, tStart, { end: tEnd, queued: t0, stt: sttDone });
 }
 
 const wake = new WakeCalls();
@@ -458,7 +473,7 @@ function considerJoining(userId, who, text) {
   const heardAt = lastActivity;
   joinTimer = setTimeout(async () => {
     if (!settings.spontaneous || settings.reply_mode !== 'name' || !inVoice() || busy() || namePending()
-        || lastActivity !== heardAt || sttRunning || sttQueue.length || pending.size
+        || lastActivity !== heardAt || sttRunning || sttQueue.length
         || guild()?.voiceStates.cache.get(userId)?.channelId !== settings.voice_channel_id) return;
     const silent = await page.evaluate(() => performance.now() - window.__amadeus.lastVoice >= 1500).catch(() => false);
     if (!silent || busy() || !settings.spontaneous || lastActivity !== heardAt || !inVoice() || namePending()) return;
@@ -905,6 +920,7 @@ async function pump() {
 // ------------------------------------------------------------ réglages et ordres
 
 function onSettings(s) {
+  preview = null;
   const before = settings;
   const moved = before && (before.guild_id !== s.guild_id || before.voice_channel_id !== s.voice_channel_id);
   if (moved && !wantVoice) clearConversation();

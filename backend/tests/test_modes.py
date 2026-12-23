@@ -47,6 +47,20 @@ class Modes(unittest.TestCase):
             "message": "test", "mode": "browser" if discord else "discord",
         }).status_code, 400)
         if discord:
+            with patch.object(stt, "partials_enabled", return_value=False), patch.object(stt, "decode") as decode:
+                result = client.post("/api/stt", files={"audio": ("voice.wav", b"wav")}, data={"early": "true"})
+                self.assertEqual(result.json(), {"deferred": True})
+                decode.assert_not_called()
+            with patch.object(stt, "partials_enabled", return_value=True), \
+                    patch.object(stt, "decode", return_value="pcm"), \
+                    patch.object(main.discord_api.transcriber, "run", return_value={"text": "test"}) as run:
+                audio = {"audio": ("voice.wav", b"wav")}
+                with patch.object(main._gs_lock, "locked", return_value=True):
+                    self.assertTrue(client.post("/api/stt", files=audio, data={"early": "true"}).json()["deferred"])
+                    run.assert_not_called()
+                    self.assertEqual(client.post("/api/stt", files=audio).json(), {"text": "test"})
+                self.assertEqual(client.post("/api/stt", files=audio, data={"early": "true"}).json(), {"text": "test"})
+                self.assertEqual(run.await_count, 2)
             rules_url = "/api/discord/settings"
             original = client.get(rules_url).json()
             self.assertFalse(original["moderate_jabs"])

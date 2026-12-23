@@ -15,6 +15,7 @@ import re
 import threading
 import time
 
+import httpx
 import openai
 from openai import AsyncOpenAI, OpenAI
 
@@ -139,8 +140,14 @@ def get_client(brain: str | None = None) -> AsyncOpenAI:
         b = BRAINS[brain]
         # Groq : aucun nouvel essai en cas de quota dépassé (429) → bascule immédiate sur
         # cerveau principal au lieu d'attendre la fin de la minute
+        # La lecture vocale et la question suivante dépassent souvent les 5 s
+        # d'inactivité du pool par défaut. Réutiliser la connexion si le serveur le permet.
+        http = None
+        if CONFIG.DISCORD:
+            http = httpx.AsyncClient(timeout=60.0, follow_redirects=True,
+                                     limits=httpx.Limits(keepalive_expiry=45.0))
         _async_clients[brain] = AsyncOpenAI(api_key=b["key"], base_url=b["base_url"], timeout=60.0,
-                                            max_retries=0 if brain == "gptoss" else 1)
+                                            http_client=http, max_retries=0 if brain == "gptoss" else 1)
     return _async_clients[brain]
 
 

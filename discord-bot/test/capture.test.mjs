@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 // Exercer le découpage du son reçu sans compte, micro ni connexion à Discord.
-test('conserve le début faible, oublie le bruit ancien et identifie la piste', () => {
+function microphone() {
   const heard = [];
   const window = {
     WebSocket: class {},
@@ -34,14 +34,22 @@ test('conserve le début faible, oublie le bruit ancien et identifie la piste', 
       proc.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
     }
   }
+  return { feed, heard, window };
+}
+
+test('conserve le début faible, oublie le bruit ancien et identifie la piste', () => {
+  const { feed, heard, window } = microphone();
   feed(1, 0.8);
   feed(20, 0);
   assert.equal(heard.length, 0);
   feed(4, 0.009);
   feed(8, 0.1);
   feed(12, 0);
-  assert.equal(heard.length, 1);
-  const [user, ssrc, b64, seconds] = heard[0];
+  assert.equal(heard.length, 2);
+  const [user, ssrc, b64, seconds, token, early] = heard[1];
+  assert.equal(early, false);
+  assert.ok(token);
+  assert.deepEqual(heard[0], [user, ssrc, b64, seconds, token, true]);
   assert.equal(user, 'alice');
   assert.equal(ssrc, 123);
   const pcm = Buffer.from(b64, 'base64');
@@ -50,6 +58,40 @@ test('conserve le début faible, oublie le bruit ancien et identifie la piste', 
   assert.equal(seconds, 24 * 2048 / 48000);
   assert.equal(window.__amadeus.audioState().tracks, 1);
   assert.ok(window.__amadeus.audioState().lastFrameMs >= 0);
+});
+
+test('anticipe à 213 ms, confirme seulement à 512 ms et invalide même sur une syllabe faible', () => {
+  for (const level of [0.005, 0.2]) {
+    const { feed, heard } = microphone();
+    feed(10, 0.2);
+    feed(5, 0);
+    assert.equal(heard.length, 1);
+    assert.equal(heard[0][5], true);
+    feed(2, level);
+    feed(level > 0.012 ? 11 : 4, 0);
+    assert.equal(heard.length, 1);
+    feed(1, 0);
+    assert.equal(heard.length, 2);
+    assert.equal(heard[1][4], null);
+    assert.equal(heard[1][5], false);
+  }
+});
+
+test('ne lance pas Whisper sur la pause après le nom ou avec un délai court', () => {
+  const { feed, heard, window } = microphone();
+  feed(15, 0.2);
+  feed(4, 0.009);
+  feed(4, 0);
+  assert.equal(heard.length, 0);
+  feed(7, 0.2);
+  feed(12, 0);
+  assert.equal(heard.length, 2);
+  assert.equal(heard[0][4], heard[1][4]);
+  window.__amadeus.endSilence = 0.25;
+  feed(12, 0.2);
+  feed(6, 0);
+  assert.equal(heard.length, 3);
+  assert.equal(heard[2][5], false);
 });
 
 test('enchaîne les blocs sans silence ajouté et repart immédiatement après un retard', () => {

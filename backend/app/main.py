@@ -506,8 +506,11 @@ async def api_tts(body: dict, request: Request):
 
 @app.post("/api/stt")
 async def api_stt(audio: UploadFile = File(...), trimmed: bool = Form(False), learn: bool = Form(True),
-                  language: str = Form(""), names: str = Form("")):
+                  language: str = Form(""), names: str = Form(""), early: bool = Form(False)):
     """Phrase complète (maintenir pour parler, ou secours si le WebSocket est coupé)."""
+    if CONFIG.DISCORD and early and (not stt.partials_enabled() or _gs_lock.locked()
+                                     or discord_api.transcriber.slow):
+        return {"deferred": True}
     data = await audio.read()
     if not data:
         raise HTTPException(400, "audio vide")
